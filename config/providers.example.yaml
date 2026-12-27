@@ -1,0 +1,50 @@
+server:
+  host: "127.0.0.1"
+  port: 18420
+  log_level: "INFO"
+
+batching:
+  max_items_per_batch: 10       # 单次 LLM 请求最多打包段数
+  max_words_per_batch: 800      # 单次打包词数上限
+  llm_timeout_seconds: 8.0      # 单通道超时阈值
+
+providers:
+  - name: "zhipu_glm_flash"
+    enabled: true
+    priority: 10                # 数字越小优先级越高
+    base_url: "https://open.bigmodel.cn/api/paas/v4"
+    api_key: "YOUR_ZHIPU_KEY"
+    model: "glm-4.7-flash"
+    proxy: ""                   # 留空表示国内直连
+    max_concurrency: 1          # 智谱免费通道硬性 1 并发
+    cooldown_429_sec: 60
+
+  - name: "groq_fast"
+    enabled: true
+    priority: 20
+    base_url: "https://api.groq.com/openai/v1"
+    api_key: "YOUR_GROQ_KEY"
+    model: "gpt-oss-20b"
+    proxy: "http://127.0.0.1:7897"
+    max_concurrency: 2
+    cooldown_429_sec: 60
+
+  - name: "gemini_flash_lite"
+    enabled: true
+    priority: 30
+    base_url: "https://generativelanguage.googleapis.com/v1beta/openai"
+    api_key: "YOUR_GEMINI_KEY"
+    model: "gemini-3.5-flash-lite"
+    proxy: "http://127.0.0.1:7897"
+    max_concurrency: 2
+    cooldown_429_sec: 60
+
+  - name: "openrouter_free"
+    enabled: false
+    priority: 40
+    base_url: "https://openrouter.ai/api/v1"
+    api_key: "YOUR_OPENROUTER_KEY"
+    model: "meta-llama/llama-3.3-70b-instruct:free"
+    proxy: "http://127.0.0.1:7897"
+    max_concurrency: 2
+    cooldown_429_sec: 90

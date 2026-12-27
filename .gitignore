@@ -1,0 +1,31 @@
+# Python & Conda
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/
+
+# Secrets & Local Config (NEVER commit API keys)
+.env
+.env.*
+config/providers.yaml
+config/local.yaml
+
+# Local Databases & Runtime Data
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite
+data/backups/
+logs/
+*.log
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

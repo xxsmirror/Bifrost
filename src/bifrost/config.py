@@ -1,0 +1,82 @@
+"""配置加载：从 config/providers.yaml 读取运行参数与环境变量覆盖。
+
+配置驱动原则：所有模型通道、代理地址、超时、并发上限均在此集中读取，
+业务代码严禁硬编码模型名、URL 或端口号。
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+# src/bifrost/config.py -> 项目根目录
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "providers.yaml"
+EXAMPLE_CONFIG_PATH = PROJECT_ROOT / "config" / "providers.example.yaml"
+
+
+@dataclass
+class ServerConfig:
+    host: str = "127.0.0.1"
+    port: int = 18420
+    log_level: str = "INFO"
+
+
+@dataclass
+class AppConfig:
+    server: ServerConfig = field(default_factory=ServerConfig)
+    batching: dict[str, Any] = field(default_factory=dict)
+    providers: list[dict[str, Any]] = field(default_factory=list)
+    source_path: Path | None = None
+
+
+def _resolve_config_path() -> Path:
+    """优先使用环境变量 BIFROST_CONFIG，其次真实配置，最后回退到示例模板。"""
+    env_path = os.environ.get("BIFROST_CONFIG")
+    if env_path:
+        return Path(env_path)
+    if DEFAULT_CONFIG_PATH.exists():
+        return DEFAULT_CONFIG_PATH
+    return EXAMPLE_CONFIG_PATH
+
+
+def load_config() -> AppConfig:
+    path = _resolve_config_path()
+    if not path.exists():
+        raise FileNotFoundError(f"Config file not found: {path}")
+    with path.open("r", encoding="utf-8") as f:
+        raw = yaml.safe_load(f) or {}
+
+    server_raw = raw.get("server", {}) or {}
+    server = ServerConfig(
+        host=str(server_raw.get("host", "127.0.0.1")),
+        port=int(server_raw.get("port", 18420)),
+        log_level=str(server_raw.get("log_level", "INFO")),
+    )
+
+    return AppConfig(
+        server=server,
+        batching=raw.get("batching", {}) or {},
+        providers=raw.get("providers", []) or [],
+        source_path=path,
+    )
+
+
+_config: AppConfig | None = None
+
+
+def get_config() -> AppConfig:
+    """惰性加载并缓存全局配置。"""
+    global _config
+    if _config is None:
+        _config = load_config()
+    return _config
+
+
+def reset_config() -> None:
+    """重置缓存（主要供测试使用）。"""
+    global _config
+    _config = None
