@@ -1,4 +1,4 @@
-"""FastAPI 入口：应用工厂、生命周期与最小路由（GET /api/health）。
+"""FastAPI 入口：应用工厂、生命周期与路由挂载。
 
 严格回环监听：默认且仅允许绑定 127.0.0.1（禁止 0.0.0.0）。
 """
@@ -13,7 +13,12 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from bifrost import __version__
+from bifrost.api.routes import RouterDeps, create_router
 from bifrost.config import get_config
+from bifrost.llm.router import LLMRouter
+from bifrost.storage.cache_repo import CacheRepo
+from bifrost.storage.dict_repo import DictRepo
+from bifrost.storage.user_repo import UserRepo
 
 logger = logging.getLogger("bifrost")
 
@@ -21,6 +26,7 @@ logger = logging.getLogger("bifrost")
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 LOG_DIR = PROJECT_ROOT / "logs"
 LOG_FILE = LOG_DIR / "bifrost.log"
+DATA_DIR = PROJECT_ROOT / "data"
 
 
 def _setup_logging(log_level: str) -> None:
@@ -53,6 +59,9 @@ async def lifespan(app: FastAPI):
         cfg.source_path,
     )
     yield
+    # 关闭 LLM 客户端连接
+    deps: RouterDeps = app.state.deps
+    await deps.llm_router.close()
     logger.info("Bifrost 关闭")
 
 
@@ -64,24 +73,28 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    @app.get("/api/health")
-    async def health() -> dict[str, object]:
-        """健康检查：插件图标状态、桌宠心跳、查看今日省流统计与当前活跃通道。"""
-        cfg = get_config()
-        active_providers = [
-            p.get("name")
-            for p in cfg.providers
-            if p.get("enabled") and p.get("name")
-        ]
-        return {
-            "status": "ok",
-            "version": __version__,
-            "difficulty": "L2",
-            "active_providers": active_providers,
-            "stats": {"cache_hits": 0, "llm_calls": 0},
-        }
+    # 初始化三库存储
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    user_repo = UserRepo(DATA_DIR / "user.db")
+    cache_repo = CacheRepo(DATA_DIR / "cache.db")
+    try:
+        dict_repo = DictRepo(DATA_DIR / "ecdict.db")
+    except FileNotFoundError:
+        logger.warning("ecdict.db 未找到，离线词典功能降级为空")
+        dict_repo = None  # type: ignore[assignment]
+
+    # 初始化 LLM 路由器
+    cfg = get_config()
+    llm_router = LLMRouter(cfg.providers)
+
+    deps = RouterDeps(user_repo, cache_repo, dict_repo, llm_router)
+    app.state.deps = deps
+
+    # 挂载 API 路由
+    app.include_router(create_router(deps))
 
     return app
 
 
 app = create_app()
+

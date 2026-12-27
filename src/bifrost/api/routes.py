@@ -1,0 +1,301 @@
+"""HTTP 接口与 WebSocket 端点（浏览器 & 桌宠通用）。
+
+严格回环监听：CORS 仅放行 chrome-extension://、edge-extension:// 与 127.0.0.1/localhost。
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel
+
+from bifrost.events import event_bus
+from bifrost.lang.registry import get_engine
+from bifrost.llm.router import LLMRouter
+from bifrost.storage.cache_repo import CacheRepo
+from bifrost.storage.dict_repo import DictRepo
+from bifrost.storage.user_repo import UserRepo
+
+logger = logging.getLogger("bifrost.api")
+
+
+@dataclass
+class RouterDeps:
+    """路由依赖：存储所有 repo 与 router 实例。"""
+    user_repo: UserRepo
+    cache_repo: CacheRepo
+    dict_repo: DictRepo
+    llm_router: LLMRouter
+
+
+def get_deps(app_state: Any) -> RouterDeps:
+    """从 app.state 获取依赖。"""
+    return app_state
+
+
+# ---- 请求/响应模型 -------------------------------------------------------
+class AnalyzeLocalRequest(BaseModel):
+    lang: str = "en"
+    difficulty: str = "L2"
+    items: list[dict[str, str]]  # [{"id": "p1", "text": "..."}]
+
+
+class AnalyzeLLMRequest(BaseModel):
+    lang: str = "en"
+    items: list[dict[str, str]]  # [{"id": "p1", "text": "..."}]
+
+
+class KnownWordRequest(BaseModel):
+    lang: str = "en"
+    lemma: str
+
+
+class BookmarkRequest(BaseModel):
+    lang: str = "en"
+    term: str
+    meaning: str
+    note: str = ""
+    context: str = ""
+    source_host: str = ""
+
+
+class SettingsUpdate(BaseModel):
+    difficulty: str | None = None
+    theme: str | None = None
+    gist_mode: str | None = None
+
+
+def _text_hash(lang: str, text: str) -> str:
+    """计算段落文本哈希（SHA256(lang + '|' + normalized_text)）。"""
+    normalized = " ".join(text.split())
+    return hashlib.sha256(f"{lang}|{normalized}".encode("utf-8")).hexdigest()
+
+
+def create_router(deps: RouterDeps) -> APIRouter:
+    """创建 API 路由实例。"""
+    router = APIRouter()
+
+
+    # ---- GET /api/health -------------------------------------------------
+    @router.get("/api/health")
+    async def health() -> dict[str, Any]:
+        """健康检查：插件图标状态、桌宠心跳、查看今日省流统计。"""
+        stats = deps.cache_repo.stats()
+        return {
+            "status": "ok",
+            "version": "0.1.0",
+            "difficulty": deps.user_repo.get_setting("difficulty") or "L2",
+            "active_providers": deps.llm_router.active_providers,
+            "stats": {
+                "cache_hits": stats["segments_cached"],
+                "llm_calls": stats["segments_cached"],
+            },
+        }
+
+
+    # ---- POST /api/analyze/local -----------------------------------------
+    @router.post("/api/analyze/local")
+    async def analyze_local(req: AnalyzeLocalRequest) -> dict[str, Any]:
+        """阶段一：毫秒级离线爆破（本地词典 + 已掌握词过滤 + 缓存命中）。"""
+        engine = get_engine(req.lang)
+        known = deps.user_repo.get_known_words(req.lang)
+        results: list[dict[str, Any]] = []
+
+        for item in req.items:
+            item_id = item.get("id", "")
+            text = item.get("text", "")
+
+            # 预清洗跳过
+            if engine.is_skip(text):
+                results.append({"id": item_id, "skipped": True, "cache_hit": False, "gist": "", "words": []})
+                continue
+
+            # 查缓存
+            thash = _text_hash(req.lang, text)
+            cached = deps.cache_repo.get_segment(thash, req.lang)
+            if cached is not None:
+                results.append({
+                    "id": item_id,
+                    "skipped": False,
+                    "cache_hit": True,
+                    "gist": cached["gist"],
+                    "words": cached["words"],
+                })
+                continue
+
+            # 本地词典爆破
+            words = engine.analyze(text, req.difficulty, known, deps.dict_repo)
+            results.append({
+                "id": item_id,
+                "skipped": False,
+                "cache_hit": False,
+                "gist": "",
+                "words": [
+                    {
+                        "term": w.term,
+                        "lemma": w.lemma,
+                        "short_zh": w.short_zh,
+                        "note": w.note,
+                        "source": w.source,
+                    }
+                    for w in words
+                ],
+            })
+
+        return {"results": results}
+
+
+    # ---- POST /api/analyze/llm -------------------------------------------
+    @router.post("/api/analyze/llm")
+    async def analyze_llm(req: AnalyzeLLMRequest) -> dict[str, Any]:
+        """阶段二：异步微批补全黑话与大意。"""
+        if not req.items:
+            return {"provider": "", "llm_status": "ok", "results": []}
+
+        provider, status, llm_results = await deps.llm_router.analyze(req.lang, req.items)
+
+        # 写入缓存
+        if status == "ok" and llm_results:
+            for item in req.items:
+                thash = _text_hash(req.lang, item["text"])
+                for r in llm_results:
+                    if r.get("i") == int(item.get("id", -1)) or True:
+                        deps.cache_repo.set_segment(
+                            thash,
+                            req.lang,
+                            r.get("g", ""),
+                            r.get("w", []),
+                            provider,
+                        )
+                        break
+
+        # 合并结果
+        results: list[dict[str, Any]] = []
+        for item in req.items:
+            item_id = item.get("id", "")
+            matching = [r for r in llm_results if r.get("i") == int(item_id)] if item_id.isdigit() else llm_results
+            if matching:
+                r = matching[0]
+                results.append({
+                    "id": item_id,
+                    "gist": r.get("g", ""),
+                    "words": r.get("w", []),
+                })
+            else:
+                results.append({"id": item_id, "gist": "", "words": []})
+
+        return {"provider": provider, "llm_status": status, "results": results}
+
+
+    # ---- POST /api/words/known -------------------------------------------
+    @router.post("/api/words/known")
+    async def add_known_word(req: KnownWordRequest) -> dict[str, Any]:
+        """标记"认识了"：写入 user.db 并广播 word_known 事件。"""
+        deps.user_repo.add_known_word(req.lang, req.lemma)
+        total = len(deps.user_repo.get_known_words(req.lang))
+        await event_bus.broadcast({
+            "type": "word_known",
+            "lang": req.lang,
+            "lemma": req.lemma,
+            "total_known": total,
+        })
+        return {"ok": True, "total_known": total}
+
+
+    # ---- DELETE /api/words/known -----------------------------------------
+    @router.delete("/api/words/known")
+    async def remove_known_word(req: KnownWordRequest) -> dict[str, Any]:
+        """撤销"认识了"。"""
+        deps.user_repo.remove_known_word(req.lang, req.lemma)
+        return {"ok": True}
+
+
+    # ---- POST /api/bookmarks ---------------------------------------------
+    @router.post("/api/bookmarks")
+    async def add_bookmark(req: BookmarkRequest) -> dict[str, Any]:
+        """星标收藏好词好句。"""
+        bid = deps.user_repo.add_bookmark(
+            req.lang, req.term, req.meaning, req.note, req.context, req.source_host
+        )
+        await event_bus.broadcast({
+            "type": "bookmark_added",
+            "lang": req.lang,
+            "term": req.term,
+        })
+        return {"ok": True, "id": bid}
+
+
+    # ---- GET /api/bookmarks ----------------------------------------------
+    @router.get("/api/bookmarks")
+    async def get_bookmarks(lang: str | None = None) -> dict[str, Any]:
+        """获取收藏列表。"""
+        return {"bookmarks": deps.user_repo.get_bookmarks(lang)}
+
+
+    # ---- GET /api/bookmarks/random ---------------------------------------
+    @router.get("/api/bookmarks/random")
+    async def get_random_bookmark(lang: str | None = None) -> dict[str, Any]:
+        """随机抽查一条收藏（供桌宠复习）。"""
+        bm = deps.user_repo.get_random_bookmark(lang)
+        return {"bookmark": bm}
+
+
+    # ---- GET /api/settings -----------------------------------------------
+    @router.get("/api/settings")
+    async def get_settings() -> dict[str, Any]:
+        """读取用户偏好设置。"""
+        return {"settings": deps.user_repo.get_all_settings()}
+
+
+    # ---- PATCH /api/settings ---------------------------------------------
+    @router.patch("/api/settings")
+    async def update_settings(req: SettingsUpdate) -> dict[str, Any]:
+        """全局切换难度、主题、大意显隐方式。"""
+        updates: dict[str, str] = {}
+        if req.difficulty is not None:
+            deps.user_repo.set_setting("difficulty", req.difficulty)
+            updates["difficulty"] = req.difficulty
+        if req.theme is not None:
+            deps.user_repo.set_setting("theme", req.theme)
+            updates["theme"] = req.theme
+        if req.gist_mode is not None:
+            deps.user_repo.set_setting("gist_mode", req.gist_mode)
+            updates["gist_mode"] = req.gist_mode
+        return {"ok": True, "settings": updates}
+
+
+    # ---- GET /api/user/export --------------------------------------------
+    @router.get("/api/user/export")
+    async def export_user() -> dict[str, Any]:
+        """导出 user.db 纯 JSON 备份（严禁包含 API Key）。"""
+        return deps.user_repo.export_json()
+
+
+    # ---- POST /api/user/import -------------------------------------------
+    @router.post("/api/user/import")
+    async def import_user(body: dict[str, Any]) -> dict[str, Any]:
+        """导入 JSON：保留已有 + 合并新增（INSERT OR IGNORE）。"""
+        stats = deps.user_repo.import_json(body)
+        return {"ok": True, "stats": stats}
+
+
+    # ---- WebSocket /ws/events --------------------------------------------
+    @router.websocket("/ws/events")
+    async def ws_events(ws: WebSocket) -> None:
+        """WebSocket 事件总线：供桌宠等外部端订阅。"""
+        await event_bus.subscribe(ws)
+        try:
+            while True:
+                # 保持连接，接收客户端心跳（可忽略内容）
+                await ws.receive_text()
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await event_bus.unsubscribe(ws)
+
+
+    return router
