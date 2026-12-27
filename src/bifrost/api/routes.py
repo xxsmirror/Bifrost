@@ -163,7 +163,7 @@ def create_router(deps: RouterDeps) -> APIRouter:
             for item in req.items:
                 thash = _text_hash(req.lang, item["text"])
                 for r in llm_results:
-                    if r.get("i") == int(item.get("id", -1)) or True:
+                    if r.get("i") == int(item.get("id", -1)):
                         deps.cache_repo.set_segment(
                             thash,
                             req.lang,

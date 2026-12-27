@@ -11,6 +11,7 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from bifrost import __version__
 from bifrost.api.routes import RouterDeps, create_router
@@ -71,6 +72,18 @@ def create_app() -> FastAPI:
         version=__version__,
         description="本地优先的多语言阅读辅助与免费 LLM 路由网关",
         lifespan=lifespan,
+    )
+
+    # CORS：仅放行浏览器扩展（chrome-extension:// / edge-extension://）与本地回环
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=(
+            r"chrome-extension://.*|"
+            r"edge-extension://.*|"
+            r"https?://(?:localhost|127\.0\.0\.1)(?::\d+)?"
+        ),
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
 
     # 初始化三库存储

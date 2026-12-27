@@ -37,6 +37,7 @@ class LLMClient:
                 "Content-Type": "application/json",
             },
             proxy=proxy_url,
+            trust_env=False,   # 忽略系统 HTTP_PROXY/HTTPS_PROXY 环境变量，proxy="" 时真直连
             timeout=timeout,
         )
 
