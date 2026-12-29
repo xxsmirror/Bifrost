@@ -98,7 +98,10 @@ def create_app() -> FastAPI:
 
     # 初始化 LLM 路由器
     cfg = get_config()
-    llm_router = LLMRouter(cfg.providers)
+    llm_router = LLMRouter(
+        cfg.providers,
+        llm_timeout_seconds=float(cfg.batching.get("llm_timeout_seconds", 8.0)),
+    )
 
     deps = RouterDeps(user_repo, cache_repo, dict_repo, llm_router)
     app.state.deps = deps

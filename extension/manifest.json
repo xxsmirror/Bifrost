@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "Bifrost 阅读辅助",
+  "version": "0.1.0",
+  "description": "本地优先的多语言阅读辅助：难词爆破 + 一句粗略大意（需本机 Bifrost 后端 127.0.0.1:18420）。",
+  "permissions": [
+    "storage",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:18420/*",
+    "http://localhost:18420/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Bifrost 控制台",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

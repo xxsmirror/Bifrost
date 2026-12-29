@@ -36,6 +36,8 @@ class ProviderState:
     proxy: str
     max_concurrency: int
     cooldown_429_sec: int
+    max_tokens: int = 4096
+    extra_body: dict[str, Any] = field(default_factory=dict)
 
     # 运行时状态
     semaphore: asyncio.Semaphore = field(init=False)
@@ -76,20 +78,32 @@ class ProviderState:
 class LLMRouter:
     """多通道自动路由器。"""
 
-    def __init__(self, providers: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        providers: list[dict[str, Any]],
+        llm_timeout_seconds: float = 8.0,
+    ) -> None:
+        self._llm_timeout_seconds = llm_timeout_seconds
         self._states: list[ProviderState] = []
         for p in providers:
+            name = str(p.get("name", ""))
+            api_key = str(p.get("api_key", "")).strip()
+            if not api_key or api_key.startswith("YOUR_"):
+                logger.warning("通道 %s 的 api_key 为空或占位符，已跳过", name)
+                continue
             self._states.append(
                 ProviderState(
-                    name=str(p.get("name", "")),
+                    name=name,
                     priority=int(p.get("priority", 999)),
                     enabled=bool(p.get("enabled", False)),
                     base_url=str(p.get("base_url", "")),
-                    api_key=str(p.get("api_key", "")),
+                    api_key=api_key,
                     model=str(p.get("model", "")),
                     proxy=str(p.get("proxy", "")),
                     max_concurrency=int(p.get("max_concurrency", 2)),
                     cooldown_429_sec=int(p.get("cooldown_429_sec", 60)),
+                    max_tokens=int(p.get("max_tokens", 4096)),
+                    extra_body=dict(p.get("extra_body") or {}),
                 )
             )
         # 按 priority 升序排列
@@ -115,6 +129,9 @@ class LLMRouter:
                 api_key=state.api_key,
                 model=state.model,
                 proxy=state.proxy,
+                timeout=self._llm_timeout_seconds,
+                max_tokens=state.max_tokens,
+                extra_body=state.extra_body,
             )
         return state._client
 
@@ -224,7 +241,9 @@ class LLMRouter:
             except (httpx.TimeoutException, httpx.HTTPError) as e:
                 state.mark_short_cooldown()
                 last_error = "timeout"
-                logger.warning("通道 %s 超时或网络错误: %s", state.name, e)
+                logger.warning(
+                    "通道 %s 超时或网络错误: %s: %r", state.name, type(e).__name__, e
+                )
                 continue
 
             except Exception as e:

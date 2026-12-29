@@ -1,0 +1,321 @@
+/* Bifrost popup.js — 控制台：连接状态、站点开关、难度 / 大意同步、流光开关、导入导出。
+ *
+ * 所有后端请求同样经 background.js 转发，页面内不直接 fetch 127.0.0.1。
+ */
+(() => {
+  'use strict';
+
+  const DEFAULT_DOMAINS = ['news.ycombinator.com'];
+
+  const $ = (id) => document.getElementById(id);
+
+  let tabId = null;
+  let host = '';
+  let contentReady = false;
+  let domains = DEFAULT_DOMAINS.slice();
+  let currentDifficulty = 'L2';
+  let currentGist = 'subtle';
+
+  // ---- 通信 ---------------------------------------------------------------
+  function api(method, path, body) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'BIFROST_API', method, path, body }, (resp) => {
+          if (chrome.runtime.lastError) {
+            resolve({
+              ok: false,
+              status: 0,
+              data: null,
+              error: chrome.runtime.lastError.message,
+            });
+            return;
+          }
+          resolve(resp || { ok: false, status: 0, data: null, error: 'empty_response' });
+        });
+      } catch (err) {
+        resolve({
+          ok: false,
+          status: 0,
+          data: null,
+          error: String((err && err.message) || err),
+        });
+      }
+    });
+  }
+
+  /** 向当前标签页的 content.js 发消息；脚本未注入时返回 null。 */
+  function notifyContent(payload) {
+    return new Promise((resolve) => {
+      if (tabId === null || tabId === undefined) {
+        resolve(null);
+        return;
+      }
+      try {
+        chrome.tabs.sendMessage(tabId, payload, (resp) => {
+          resolve(chrome.runtime.lastError ? null : resp || null);
+        });
+      } catch (_err) {
+        resolve(null);
+      }
+    });
+  }
+
+  // ---- 小工具 -------------------------------------------------------------
+  function normalizeDomains(value) {
+    if (!Array.isArray(value)) {
+      return DEFAULT_DOMAINS.slice();
+    }
+    return value
+      .filter((d) => typeof d === 'string' && d.trim())
+      .map((d) => d.trim().toLowerCase());
+  }
+
+  function hostFromUrl(url) {
+    try {
+      const u = new URL(url);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+        return '';
+      }
+      return u.hostname.toLowerCase();
+    } catch (_err) {
+      return '';
+    }
+  }
+
+  function isHostEnabled(h, list) {
+    return list.some((d) => h === d || h.endsWith('.' + d));
+  }
+
+  function stamp() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return (
+      `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}` +
+      `-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+    );
+  }
+
+  function downloadJson(data, filename) {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  // ---- 渲染 ---------------------------------------------------------------
+  function renderHealth(res) {
+    const dot = $('dot');
+    const statusText = $('statusText');
+    if (res.ok && res.data && res.data.status === 'ok') {
+      const stats = res.data.stats || {};
+      dot.className = 'dot on';
+      statusText.textContent = `后端已连接 v${res.data.version || ''}`;
+      $('providers').textContent = (res.data.active_providers || []).join('、') || '无';
+      $('cacheHits').textContent = String(
+        stats.cache_hits === undefined ? '—' : stats.cache_hits
+      );
+      $('llmCalls').textContent = String(stats.llm_calls === undefined ? '—' : stats.llm_calls);
+      return;
+    }
+    dot.className = 'dot off';
+    statusText.textContent = '后端未连接（127.0.0.1:18420）';
+    $('providers').textContent = '—';
+    $('cacheHits').textContent = '—';
+    $('llmCalls').textContent = '—';
+  }
+
+  function renderSite() {
+    const btn = $('toggleSite');
+    $('host').textContent = host || '当前页面';
+    const enabled = Boolean(host) && isHostEnabled(host, domains);
+    btn.disabled = !host || !contentReady;
+    btn.classList.toggle('on', enabled);
+    btn.textContent = enabled ? '暂停本页标注' : '开启本页标注';
+  }
+
+  function markSegment(id, value) {
+    $(id)
+      .querySelectorAll('button[data-v]')
+      .forEach((b) => b.classList.toggle('on', b.dataset.v === value));
+  }
+
+  function bindSegment(id, handler) {
+    $(id).addEventListener('click', (e) => {
+      const target = e.target;
+      if (!(target instanceof Element)) {
+        return;
+      }
+      const btn = target.closest('button[data-v]');
+      if (btn) {
+        handler(btn.dataset.v);
+      }
+    });
+  }
+
+  // ---- 设置同步 -----------------------------------------------------------
+  async function patchSettings(patch) {
+    const res = await api('PATCH', '/api/settings', patch);
+    if (!res.ok || !res.data || !res.data.ok) {
+      return false;
+    }
+    await notifyContent({ type: 'BIFROST_SETTINGS_CHANGED', settings: patch });
+    return true;
+  }
+
+  async function refreshSettings() {
+    const res = await api('GET', '/api/settings');
+    if (!res.ok || !res.data || !res.data.settings) {
+      return;
+    }
+    const s = res.data.settings;
+    if (typeof s.difficulty === 'string') {
+      currentDifficulty = s.difficulty;
+      markSegment('difficulty', s.difficulty);
+    }
+    if (typeof s.gist_mode === 'string') {
+      currentGist = s.gist_mode;
+      markSegment('gistMode', s.gist_mode);
+    }
+    await notifyContent({
+      type: 'BIFROST_SETTINGS_CHANGED',
+      settings: { difficulty: s.difficulty, gist_mode: s.gist_mode },
+    });
+  }
+
+  async function onDifficulty(value) {
+    markSegment('difficulty', value);
+    const ok = await patchSettings({ difficulty: value });
+    if (ok) {
+      currentDifficulty = value;
+      return;
+    }
+    markSegment('difficulty', currentDifficulty);
+    $('statusText').textContent = '难度同步失败';
+  }
+
+  async function onGistMode(value) {
+    markSegment('gistMode', value);
+    const ok = await patchSettings({ gist_mode: value });
+    if (ok) {
+      currentGist = value;
+      return;
+    }
+    markSegment('gistMode', currentGist);
+    $('statusText').textContent = '大意模式同步失败';
+  }
+
+  // ---- 站点开关 / 流光开关 ------------------------------------------------
+  async function onToggleSite() {
+    if (!host) {
+      return;
+    }
+    const willEnable = !isHostEnabled(host, domains);
+    const next = new Set(domains);
+    if (willEnable) {
+      next.add(host);
+    } else {
+      next.delete(host);
+    }
+    domains = Array.from(next);
+    await chrome.storage.local.set({ enabledDomains: domains });
+    renderSite();
+    const state = await notifyContent({ type: 'BIFROST_STATE_QUERY' });
+    $('siteHint').textContent = state
+      ? willEnable
+        ? '已开启：滚动页面即可标注'
+        : '已暂停：本页原文已无损还原'
+      : '当前页面未注入脚本，刷新页面后生效';
+  }
+
+  async function onFoil() {
+    const next = $('foil').getAttribute('aria-checked') !== 'true';
+    $('foil').setAttribute('aria-checked', String(next));
+    await chrome.storage.local.set({ foilEnabled: next });
+  }
+
+  // ---- 导入导出 -----------------------------------------------------------
+  async function onExport() {
+    const msg = $('ioMsg');
+    msg.textContent = '导出中…';
+    const res = await api('GET', '/api/user/export');
+    if (!res.ok || !res.data) {
+      msg.textContent = '导出失败：后端未响应';
+      return;
+    }
+    const filename = `bifrost-backup-${stamp()}.json`;
+    downloadJson(res.data, filename);
+    msg.textContent = `已导出 ${filename}`;
+  }
+
+  async function onImportFile(file) {
+    const msg = $('ioMsg');
+    if (!file) {
+      return;
+    }
+    let data = null;
+    try {
+      data = JSON.parse(await file.text());
+    } catch (_err) {
+      msg.textContent = '导入失败：不是合法 JSON';
+      return;
+    }
+    msg.textContent = '导入合并中…';
+    const res = await api('POST', '/api/user/import', data);
+    if (!res.ok || !res.data || !res.data.ok) {
+      msg.textContent = '导入失败：后端未响应';
+      return;
+    }
+    const s = res.data.stats || {};
+    msg.textContent =
+      `合并完成：已掌握词 +${s.known_words_added || 0}，` +
+      `收藏 +${s.bookmarks_added || 0}，设置变更 ${s.settings_updated || 0}`;
+    await refreshSettings();
+  }
+
+  // ---- 启动 ---------------------------------------------------------------
+  async function init() {
+    $('toggleSite').addEventListener('click', onToggleSite);
+    $('foil').addEventListener('click', onFoil);
+    $('exportBtn').addEventListener('click', onExport);
+    $('importBtn').addEventListener('click', () => $('importFile').click());
+    $('importFile').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      onImportFile(file);
+      e.target.value = '';
+    });
+    bindSegment('difficulty', onDifficulty);
+    bindSegment('gistMode', onGistMode);
+
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = tabs && tabs[0] ? tabs[0] : null;
+    tabId = tab ? tab.id : null;
+    host = hostFromUrl(tab ? tab.url : '');
+
+    const contentState = await notifyContent({ type: 'BIFROST_STATE_QUERY' });
+    contentReady = Boolean(contentState);
+    if (!host && contentState && contentState.host) {
+      host = String(contentState.host).toLowerCase();
+    }
+
+    const stored = await chrome.storage.local.get(['enabledDomains', 'foilEnabled']);
+    domains = normalizeDomains(stored.enabledDomains);
+    $('foil').setAttribute('aria-checked', String(stored.foilEnabled !== false));
+
+    renderSite();
+    if (!host) {
+      $('siteHint').textContent = '当前页面不支持注入脚本';
+    } else if (!contentState) {
+      $('siteHint').textContent = '当前页面未注入脚本，刷新页面后生效';
+    }
+
+    renderHealth(await api('GET', '/api/health'));
+    await refreshSettings();
+  }
+
+  init();
+})();

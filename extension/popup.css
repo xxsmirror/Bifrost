@@ -1,0 +1,292 @@
+/* Bifrost Popup 控制台 —— 与悬浮卡一致的拉丝金属毛玻璃风格，紧凑实用。 */
+
+:root {
+  --bg: rgba(248, 245, 238, 0.94);
+  --fg: #23262c;
+  --muted: #5d636e;
+  --edge: rgba(0, 0, 0, 0.1);
+  --metal-a: rgba(255, 255, 255, 0.9);
+  --metal-b: rgba(0, 0, 0, 0.06);
+  --btn: rgba(0, 0, 0, 0.05);
+  --btn-hover: rgba(0, 0, 0, 0.09);
+  --gold: #b8860b;
+  --ok: #35c26b;
+  --bad: #e0554f;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: rgba(28, 30, 35, 0.94);
+    --fg: #eceff4;
+    --muted: #a5acb8;
+    --edge: rgba(255, 255, 255, 0.16);
+    --metal-a: rgba(255, 255, 255, 0.38);
+    --metal-b: rgba(255, 255, 255, 0.06);
+    --btn: rgba(255, 255, 255, 0.08);
+    --btn-hover: rgba(255, 255, 255, 0.14);
+    --gold: #e2b84a;
+  }
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  width: 320px;
+  color: var(--fg);
+  background: var(--bg);
+  font: 500 13px/1.5 "Segoe UI", -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.panel {
+  position: relative;
+  padding: 12px 14px 14px;
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(127, 127, 127, 0.05) 0 1px,
+    transparent 1px 3px
+  );
+}
+
+/* 1px 金属细边 */
+.panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  pointer-events: none;
+  background: linear-gradient(135deg, var(--metal-a), var(--metal-b) 45%, var(--metal-a));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+.head,
+.meta,
+.block {
+  position: relative;
+  z-index: 1;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #9aa0a6;
+}
+
+.dot.on {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px rgba(53, 194, 107, 0.2);
+}
+
+.dot.off {
+  background: var(--bad);
+  box-shadow: 0 0 0 3px rgba(224, 85, 79, 0.2);
+}
+
+.meta {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--btn);
+}
+
+.row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.k {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.v {
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.block {
+  margin-top: 12px;
+}
+
+.row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.label {
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.row-between .label {
+  margin-bottom: 0;
+}
+
+.site {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.host {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.btn {
+  padding: 5px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  color: var(--fg);
+  background: var(--btn);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--btn-hover);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn.on {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.hint {
+  margin-top: 5px;
+  min-height: 16px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.seg {
+  display: grid;
+  gap: 6px;
+}
+
+.seg-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.seg-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.seg button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 6px 4px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  color: var(--fg);
+  background: var(--btn);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.seg button b {
+  font-weight: 600;
+}
+
+.seg button i {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.seg button:hover {
+  background: var(--btn-hover);
+}
+
+.seg button.on {
+  border-color: var(--gold);
+  background: linear-gradient(180deg, var(--metal-a), transparent);
+  font-weight: 600;
+}
+
+.switch {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  background: var(--btn);
+  cursor: pointer;
+}
+
+.switch .knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #ffffff, #d5d9df);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  transition: transform 0.18s ease;
+}
+
+.switch[aria-checked="true"] {
+  background: rgba(53, 194, 107, 0.32);
+}
+
+.switch[aria-checked="true"] .knob {
+  transform: translateX(18px);
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+.actions .btn {
+  flex: 1;
+}

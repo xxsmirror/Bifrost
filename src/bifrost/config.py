@@ -57,10 +57,19 @@ def load_config() -> AppConfig:
         log_level=str(server_raw.get("log_level", "INFO")),
     )
 
+    providers: list[dict[str, Any]] = []
+    for p in raw.get("providers", []) or []:
+        item = dict(p)
+        max_tokens = item.get("max_tokens", 4096)
+        item["max_tokens"] = int(max_tokens) if max_tokens is not None else 4096
+        extra_body = item.get("extra_body")
+        item["extra_body"] = dict(extra_body) if isinstance(extra_body, dict) else {}
+        providers.append(item)
+
     return AppConfig(
         server=server,
         batching=raw.get("batching", {}) or {},
-        providers=raw.get("providers", []) or [],
+        providers=providers,
         source_path=path,
     )
 

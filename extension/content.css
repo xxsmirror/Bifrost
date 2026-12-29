@@ -1,0 +1,120 @@
+/* Bifrost 正文内联标注 —— 极轻量样式。
+ *
+ * 性能与护眼红线：行内高亮与微注释严禁使用 backdrop-filter、金属反光与循环动画，
+ * 只保留极淡的半透明底色与柔和细下划线，保证 60fps 滚动。
+ * 唯一的过渡是阶段二新增内容的一次性 opacity 淡入（非循环）。
+ */
+
+/* ---- 难词高亮 ---------------------------------------------------------- */
+bifrost-mark {
+  background-color: rgba(255, 206, 84, 0.16);
+  border-bottom: 1px solid rgba(176, 128, 22, 0.28);
+  border-radius: 2px;
+  cursor: help;
+}
+
+/* 黑话 / LLM 爆破词：换一种更冷的底色，克制区分 */
+bifrost-mark[data-tier="SR"] {
+  background-color: rgba(108, 172, 255, 0.14);
+  border-bottom-color: rgba(58, 108, 196, 0.32);
+}
+
+/* ---- 行内微注释 -------------------------------------------------------- */
+bifrost-gloss {
+  font-size: 0.72em;
+  line-height: 1;
+  margin: 0 2px 0 1px;
+  opacity: 0.72;
+  color: inherit;
+  white-space: nowrap;
+}
+
+/* ---- 阶段二新增内容：一次性淡入 ---------------------------------------- */
+bifrost-mark.bf-fade {
+  opacity: 0;
+  transition: opacity 0.4s ease;
+}
+
+bifrost-mark.bf-fade.bf-in {
+  opacity: 1;
+}
+
+bifrost-gloss.bf-fade {
+  opacity: 0;
+  transition: opacity 0.4s ease;
+}
+
+bifrost-gloss.bf-fade.bf-in {
+  opacity: 0.72;
+}
+
+/* ---- 段落大意 ---------------------------------------------------------- */
+bifrost-gist {
+  display: block;
+  margin: 6px 0 2px;
+  padding-left: 8px;
+  border-left: 2px solid rgba(127, 127, 127, 0.25);
+  font-size: 0.86em;
+  line-height: 1.5;
+  color: inherit;
+  opacity: 0;
+  transition: opacity 0.45s ease;
+}
+
+bifrost-gist.bf-in {
+  opacity: var(--bf-gist-op, 0.92);
+}
+
+/* 四种大意模式：show / subtle / alt_hold / hide */
+html[data-bifrost-gist="show"] {
+  --bf-gist-op: 0.92;
+}
+
+html[data-bifrost-gist="subtle"] {
+  --bf-gist-op: 0.34;
+}
+
+html[data-bifrost-gist="alt_hold"] {
+  --bf-gist-op: 0;
+}
+
+html[data-bifrost-gist="hide"] {
+  --bf-gist-op: 0.92;
+}
+
+html[data-bifrost-gist="subtle"] bifrost-gist.bf-in:hover {
+  opacity: 0.95;
+}
+
+html.bifrost-alt bifrost-gist.bf-in {
+  opacity: 0.95;
+}
+
+/* hide 模式：默认折叠，仅保留一个极小的展开开关 */
+bifrost-gist-toggle {
+  display: none;
+}
+
+html[data-bifrost-gist="hide"] bifrost-gist {
+  opacity: 0.92;
+}
+
+html[data-bifrost-gist="hide"] bifrost-gist .bf-gist-text {
+  display: none;
+}
+
+html[data-bifrost-gist="hide"] bifrost-gist.bf-open .bf-gist-text {
+  display: inline;
+}
+
+html[data-bifrost-gist="hide"] bifrost-gist-toggle {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 6px;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  border-radius: 999px;
+  font-size: 0.82em;
+  line-height: 1.5;
+  cursor: pointer;
+  opacity: 0.7;
+}
