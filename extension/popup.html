@@ -64,6 +64,13 @@
       </section>
 
       <section class="block row-between">
+        <div id="inlineGlossLabel" class="label">行内微注释（关）</div>
+        <button id="inlineGloss" class="switch" type="button" role="switch" aria-checked="false">
+          <span class="knob"></span>
+        </button>
+      </section>
+
+      <section class="block row-between">
         <div class="label">闪卡流光效果</div>
         <button id="foil" class="switch" type="button" role="switch" aria-checked="true">
           <span class="knob"></span>
@@ -83,6 +90,7 @@
         <div class="actions">
           <button id="exportBtn" class="btn" type="button">导出备份 (JSON)</button>
           <button id="importBtn" class="btn" type="button">导入合并 (JSON)</button>
+          <button id="exportCorpusBtn" class="btn" type="button">导出语料 (JSON)</button>
           <input id="importFile" type="file" accept="application/json,.json" hidden />
         </div>
         <div id="ioMsg" class="hint"></div>

@@ -8,11 +8,18 @@ import hashlib
 import logging
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 
+from bifrost.api.schemas import (
+    AnalyzeLLMRequest,
+    AnalyzeLocalRequest,
+    BookmarkRequest,
+    KnownWordRequest,
+    SettingsUpdate,
+)
 from bifrost.events import event_bus
 from bifrost.lang.registry import get_engine
 from bifrost.llm.router import LLMRouter
@@ -37,37 +44,23 @@ def get_deps(app_state: Any) -> RouterDeps:
     return app_state
 
 
-# ---- 请求/响应模型 -------------------------------------------------------
-class AnalyzeLocalRequest(BaseModel):
-    lang: str = "en"
-    difficulty: str = "L2"
-    items: list[dict[str, str]]  # [{"id": "p1", "text": "..."}]
+# ---- 请求/响应模型（定义见 bifrost.api.schemas） -------------------------
 
 
-class AnalyzeLLMRequest(BaseModel):
-    lang: str = "en"
-    items: list[dict[str, str]]  # [{"id": "p1", "text": "..."}]
-
-
-class KnownWordRequest(BaseModel):
-    lang: str = "en"
-    lemma: str
-
-
-class BookmarkRequest(BaseModel):
-    lang: str = "en"
-    term: str
-    meaning: str
-    note: str = ""
-    context: str = ""
-    source_host: str = ""
-
-
-class SettingsUpdate(BaseModel):
-    difficulty: str | None = None
-    theme: str | None = None
-    gist_mode: str | None = None
-    odin_collab_enabled: bool | None = None
+def _parse_since(value: str | None) -> int | None:
+    """解析 ISO 时间戳参数为 Unix 秒；非法格式返回 400。"""
+    if value is None or not value.strip():
+        return None
+    raw = value.strip()
+    if raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="invalid since ISO timestamp") from exc
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.timestamp())
 
 
 def _text_hash(lang: str, text: str) -> str:
@@ -258,9 +251,20 @@ def create_router(deps: RouterDeps) -> APIRouter:
     # ---- POST /api/bookmarks ---------------------------------------------
     @router.post("/api/bookmarks")
     async def add_bookmark(req: BookmarkRequest) -> dict[str, Any]:
-        """星标收藏好词好句。"""
+        """星标收藏好词好句（强制连带原句与来源上下文）。"""
         bid = deps.user_repo.add_bookmark(
-            req.lang, req.term, req.meaning, req.note, req.context, req.source_host
+            req.lang,
+            req.term,
+            req.meaning,
+            req.note,
+            req.context,
+            req.source_host,
+            capture_type=req.capture_type,
+            sentence=req.sentence,
+            gist_zh=req.gist_zh,
+            page_title=req.page_title,
+            source_url=req.source_url,
+            source=req.source,
         )
         await event_bus.broadcast({
             "type": "bookmark_added",
@@ -329,6 +333,19 @@ def create_router(deps: RouterDeps) -> APIRouter:
         """导入 JSON：保留已有 + 合并新增（INSERT OR IGNORE）。"""
         stats = deps.user_repo.import_json(body)
         return {"ok": True, "stats": stats}
+
+
+    # ---- GET /api/corpus/export ------------------------------------------
+    @router.get("/api/corpus/export")
+    async def export_corpus(
+        since: str | None = Query(default=None, description="可选 ISO 时间戳，增量导出"),
+    ) -> dict[str, Any]:
+        """通用只读语料导出（schema_version=1.0），供下游学习项目直接消费。"""
+        since_ts = _parse_since(since)
+        data = deps.user_repo.export_corpus(since_ts)
+        if since is not None:
+            data["since"] = since
+        return data
 
 
     # ---- WebSocket /ws/events --------------------------------------------

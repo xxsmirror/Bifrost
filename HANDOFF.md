@@ -1,9 +1,9 @@
 # HANDOFF.md — Bifrost 项目交接与进度追踪
 
 ## 当前状态
-- **阶段**：**Slice 4 已完成人工验收并封板**（Odin 协同模式 + Windows 静默后台启停 + 轻量性能验证），已提交并打 `v0.1.0` 标签。
+- **阶段**：**Slice 5 最终收尾改造已完成人工验收并封板**（行内微注释默认关闭 + 语料捕获原句升级 + corpus_v1 通用导出），已提交。
 - **运行环境**：Conda 环境 `bifrost`（Python 3.11，本机位于 `E:\PythonEnvironment\conda\envs\bifrost`），Windows（PowerShell）。
-- **仓库状态**：Slice 0–4 全部提交，工作区干净；`v0.1.0` 封板。
+- **仓库状态**：Slice 0–5 全部提交，工作区干净；`v0.1.0` 为前期封板标签，最终收尾以最新封板提交为准。
 
 ## Slice 0 验收记录（已通过）
 1. `pip install -e ".[dev]"` 成功，仅安装 fastapi/uvicorn/httpx/pyyaml + pytest/pytest-asyncio，无重型无关依赖。
@@ -66,8 +66,27 @@
    - 全量 `pytest -q`：**102 passed**。
    - 新增 `README.md`，补充后台启停、开机自启、Odin 协同配置与基准脚本说明。
 
+## Slice 5 最终收尾验收记录（已通过）
+1. **行内微注释默认关闭**：
+   - `extension/content.js` / `popup.html` / `popup.js` 新增 `chrome.storage.local.inline_gloss_enabled` 开关，默认 `false`；Popup 提供「行内微注释（开/关）」。
+   - 关闭时正文仅保留 `<bifrost-mark>`（极淡底色/细下划线），完全不插入 `<bifrost-gloss>`；悬停词条仍正常弹出金属毛玻璃详情卡。
+   - 切换开关即时发送 `BIFROST_INLINE_GLOSS_CHANGED`，当前页无损重渲染并保留已有段落大意。
+2. **语料捕获升级**：
+   - `user.db.bookmarks` 新增 `capture_type`（默认 `'word'`，支持 `'word'` / `'sentence'`）、`sentence`、`context`、`gist_zh`、`page_title`、`source_url`、`note`、`source`；启动时对旧库自动 `ALTER TABLE` 补齐缺失列。
+   - `POST /api/bookmarks`、`GET /api/bookmarks`、`/api/user/export`、`/api/user/import` 完整支持上述字段。
+   - `content.js` 实现剥离插件节点后的纯净段落原句提取：按句末标点切出包含目标词的完整 `sentence`，截取前后各一句或所在段落（上限 500 字符）作为 `context`，并附带 `document.title`、`window.location.href`、`gist_zh`。
+   - 词卡 `★ 收藏` 自动提交完整语料字段；段落大意条末尾新增极轻 `★ 存句` 按钮，以 `capture_type: "sentence"`、`lemma: ""` 收藏核心原句与大意。
+3. **corpus_v1 通用导出**：
+   - 新增只读 `GET /api/corpus/export`，支持 `?since=<ISO-8601 UTC>` 增量过滤；`/api/user/export` 保留用于自身备份恢复。
+   - 输出 `schema_version: "1.0"`、`exported_at`（UTC ISO-8601 增量游标）、`producer: "bifrost"`、`items`（`fingerprint`、`lang`、`capture_type`、`term`、`lemma`、`sentence`、`context`、`translation_zh`、`hint`、`provenance`）与 `known_lemmas`。
+   - `fingerprint` 严格执行 `norm(s)=re.sub(r"\s+"," ",(s or "").strip()).lower()` 死公式；`capture_type == "sentence"` 时 `lemma` 固定为空串。
+   - Popup「便携数据」新增「导出语料 (JSON)」，下载 `bifrost_corpus_YYYYMMDD.json`。
+4. **测试与验收**：
+   - 新增 `tests/test_corpus_capture.py`：覆盖旧库迁移、带原句收藏、纯存句收藏、导入导出完整性、corpus_v1 字段与指纹归一化确定性、`?since=` 增量过滤及非法时间戳 400。
+   - 全量 `pytest -v`：**110 passed**；`node --check extension/content.js`、`node --check extension/popup.js` 通过。
+
 ## 下一步任务
-- v0.1.0 已封板并提交；后续新需求请另起切片规划，保持“确定性优先、AI 兜底”与测试离线隔离纪律。
+- Slice 5 最终收尾已验收并封板提交；后续新需求请另起切片规划，保持“确定性优先、AI 兜底”与测试离线隔离纪律。
 
 ## 已知注意事项与防踩坑记录
 - Windows PowerShell 不支持 `&&` 连接多条命令，所有运行指令需分多行给出。

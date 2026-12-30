@@ -16,6 +16,7 @@
   let currentDifficulty = 'L2';
   let currentGist = 'subtle';
   let odinCollabEnabled = false;
+  let inlineGlossEnabled = false;
 
   // ---- 通信 ---------------------------------------------------------------
   function api(method, path, body) {
@@ -94,6 +95,12 @@
       `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}` +
       `-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
     );
+  }
+
+  function dateStamp() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
   }
 
   function downloadJson(data, filename) {
@@ -248,6 +255,22 @@
     await chrome.storage.local.set({ foilEnabled: next });
   }
 
+  // ---- 行内微注释开关（默认关闭，切换后即时通知当前页无损重渲染） --------
+  function renderInlineGloss() {
+    $('inlineGloss').setAttribute('aria-checked', String(inlineGlossEnabled));
+    $('inlineGlossLabel').textContent = `行内微注释（${inlineGlossEnabled ? '开' : '关'}）`;
+  }
+
+  async function onInlineGloss() {
+    inlineGlossEnabled = !inlineGlossEnabled;
+    renderInlineGloss();
+    await chrome.storage.local.set({ inline_gloss_enabled: inlineGlossEnabled });
+    await notifyContent({
+      type: 'BIFROST_INLINE_GLOSS_CHANGED',
+      enabled: inlineGlossEnabled,
+    });
+  }
+
   // ---- Odin 协同开关（运行时生效，无需重启后端） --------------------------
   function renderOdin() {
     $('odinCollab').setAttribute('aria-checked', String(odinCollabEnabled));
@@ -291,6 +314,20 @@
     msg.textContent = `已导出 ${filename}`;
   }
 
+  async function onExportCorpus() {
+    const msg = $('ioMsg');
+    msg.textContent = '导出语料中…';
+    const res = await api('GET', '/api/corpus/export');
+    if (!res.ok || !res.data) {
+      msg.textContent = '导出语料失败：后端未响应';
+      return;
+    }
+    const filename = `bifrost_corpus_${dateStamp()}.json`;
+    downloadJson(res.data, filename);
+    const count = Array.isArray(res.data.items) ? res.data.items.length : 0;
+    msg.textContent = `已导出 ${filename}（${count} 条）`;
+  }
+
   async function onImportFile(file) {
     const msg = $('ioMsg');
     if (!file) {
@@ -319,9 +356,11 @@
   // ---- 启动 ---------------------------------------------------------------
   async function init() {
     $('toggleSite').addEventListener('click', onToggleSite);
+    $('inlineGloss').addEventListener('click', onInlineGloss);
     $('foil').addEventListener('click', onFoil);
     $('odinCollab').addEventListener('click', onOdin);
     $('exportBtn').addEventListener('click', onExport);
+    $('exportCorpusBtn').addEventListener('click', onExportCorpus);
     $('importBtn').addEventListener('click', () => $('importFile').click());
     $('importFile').addEventListener('change', (e) => {
       const file = e.target.files && e.target.files[0];
@@ -342,9 +381,15 @@
       host = String(contentState.host).toLowerCase();
     }
 
-    const stored = await chrome.storage.local.get(['enabledDomains', 'foilEnabled']);
+    const stored = await chrome.storage.local.get([
+      'enabledDomains',
+      'foilEnabled',
+      'inline_gloss_enabled',
+    ]);
     domains = normalizeDomains(stored.enabledDomains);
     $('foil').setAttribute('aria-checked', String(stored.foilEnabled !== false));
+    inlineGlossEnabled = stored.inline_gloss_enabled === true;
+    renderInlineGloss();
 
     renderSite();
     if (!host) {

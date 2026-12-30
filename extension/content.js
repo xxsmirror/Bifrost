@@ -20,7 +20,7 @@
   const HOVER_DELAY_MS = 120; // 悬停多久弹卡
   const HIDE_DELAY_MS = 140; // 移出后多久收卡
   const MIN_GENERIC_LEN = 24; // 通用站点段落最小长度（HN 交给后端判定）
-  const CONTEXT_MAX = 300; // 收藏时截取的原文长度
+  const CONTEXT_MAX = 500; // 收藏时截取的上下文长度上限
 
   const DIFFICULTIES = ['L0', 'L1', 'L2', 'L3'];
   const GIST_MODES = ['show', 'subtle', 'alt_hold', 'hide'];
@@ -40,6 +40,7 @@
     difficulty: 'L2',
     gistMode: 'subtle',
     foil: true,
+    inlineGloss: false, // 行内微注释默认关闭
   };
 
   let io = null;
@@ -321,7 +322,7 @@
       frag.appendChild(mark);
       created.push(mark);
       item.marked.add(r.word.lemma);
-      if (r.word.shortZh && !item.glossed.has(r.word.lemma)) {
+      if (state.inlineGloss && r.word.shortZh && !item.glossed.has(r.word.lemma)) {
         const gloss = document.createElement('bifrost-gloss');
         gloss.textContent = r.word.shortZh; // 安全写入
         if (fade) {
@@ -379,8 +380,13 @@
       toggle.setAttribute('tabindex', '0');
       const span = document.createElement('span');
       span.className = 'bf-gist-text';
+      const save = document.createElement('bifrost-gist-save');
+      save.textContent = '★ 存句';
+      save.setAttribute('role', 'button');
+      save.setAttribute('tabindex', '0');
       gist.appendChild(toggle);
       gist.appendChild(span);
+      gist.appendChild(save);
       el.appendChild(gist);
       item.gistEl = gist;
     }
@@ -440,6 +446,107 @@
       .join(' ')
       .replace(/\s+/g, ' ')
       .trim();
+  }
+
+  /** 段落原始纯文本：优先取入队缓存（绝不含 bifrost-gloss / 大意节点）。 */
+  function cleanParagraphText(el) {
+    if (!el) {
+      return '';
+    }
+    const cached = cleanText.get(el);
+    if (typeof cached === 'string' && cached) {
+      return cached;
+    }
+    const parts = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        if (parent && parent.closest('bifrost-gloss, bifrost-gist')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let node = walker.nextNode();
+    while (node) {
+      if (node.nodeValue) {
+        parts.push(node.nodeValue);
+      }
+      node = walker.nextNode();
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  /** 按句末标点切分原句（保留句末标点与闭合引号/括号）。 */
+  function splitSentences(text) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!clean) {
+      return [];
+    }
+    const out = [];
+    const re = /[^.!?。！？]*[.!?。！？]+(?:["'”’)\]]+)?|[^.!?。！？]+$/g;
+    let match = re.exec(clean);
+    while (match !== null) {
+      const sentence = match[0].trim();
+      if (sentence) {
+        out.push(sentence);
+      }
+      match = re.exec(clean);
+    }
+    return out.length ? out : [clean];
+  }
+
+  /** 从段落纯文本中精准切出包含目标词的完整原句。 */
+  function extractSentence(paragraph, term) {
+    const sentences = splitSentences(paragraph);
+    if (!sentences.length) {
+      return '';
+    }
+    const candidate = String(term || '').trim();
+    if (candidate) {
+      const re = buildTermRegex(candidate);
+      const lower = candidate.toLowerCase();
+      for (const sentence of sentences) {
+        if (re) {
+          re.lastIndex = 0;
+          if (re.test(sentence)) {
+            return sentence;
+          }
+        }
+        if (sentence.toLowerCase().includes(lower)) {
+          return sentence;
+        }
+      }
+    }
+    return sentences[0];
+  }
+
+  /** 取原句前后各一句作为上下文（上限 500 字符）。 */
+  function buildSentenceContext(paragraph, sentence) {
+    const clean = String(paragraph || '').replace(/\s+/g, ' ').trim();
+    const sentences = splitSentences(clean);
+    const idx = sentences.indexOf(sentence);
+    let context = clean;
+    if (idx >= 0 && sentences.length > 1) {
+      const start = Math.max(0, idx - 1);
+      const end = Math.min(sentences.length, idx + 2);
+      context = sentences.slice(start, end).join(' ');
+    }
+    return context.replace(/\s+/g, ' ').trim().slice(0, CONTEXT_MAX);
+  }
+
+  /** 取段落首句作为“存句”的核心原句。 */
+  function extractCoreSentence(paragraph) {
+    const sentences = splitSentences(paragraph);
+    return sentences.length ? sentences[0] : String(paragraph || '').trim();
+  }
+
+  function getParagraphGist(el) {
+    if (!el) {
+      return '';
+    }
+    const span = el.querySelector('bifrost-gist .bf-gist-text');
+    return span ? String(span.textContent || '').trim() : '';
   }
 
   // ---- 抓取与视口防抖 -----------------------------------------------------
@@ -687,6 +794,18 @@
     }
     applyGistMode();
     return difficultyChanged;
+  }
+
+  /** 行内微注释开关：切换时无损重渲染当前页（保留大意）。 */
+  function setInlineGloss(enabled) {
+    const next = enabled === true;
+    if (next === state.inlineGloss) {
+      return;
+    }
+    state.inlineGloss = next;
+    if (state.running) {
+      reanalyzePreserveGist();
+    }
   }
 
   async function loadSettings() {
@@ -1353,7 +1472,9 @@
     }
     refs.star.disabled = true;
     const paragraph = currentMark ? currentMark.closest('[data-bifrost-state]') : null;
-    const context = (cleanText.get(paragraph) || '').slice(0, CONTEXT_MAX);
+    const paragraphPlain = cleanParagraphText(paragraph);
+    const sentence = extractSentence(paragraphPlain, word.term);
+    const context = buildSentenceContext(paragraphPlain, sentence);
     const res = await api('POST', '/api/bookmarks', {
       lang: state.lang,
       term: word.term,
@@ -1361,6 +1482,12 @@
       note: word.note || '',
       context,
       source_host: location.hostname,
+      capture_type: 'word',
+      sentence,
+      gist_zh: getParagraphGist(paragraph),
+      page_title: document.title || '',
+      source_url: window.location.href,
+      source: word.source || '',
     });
     if (res.ok && res.data && res.data.ok) {
       refs.star.textContent = '★ 已收藏';
@@ -1369,6 +1496,56 @@
     }
     refs.star.disabled = false;
     flashButton(refs.star, '★ 收藏', '后端未响应');
+  }
+
+  async function onSaveSentence(btn) {
+    if (!btn || btn.dataset.busy === '1') {
+      return;
+    }
+    const gist = btn.closest('bifrost-gist');
+    const paragraph = gist ? gist.parentElement : null;
+    if (!paragraph) {
+      return;
+    }
+    const paragraphPlain = cleanParagraphText(paragraph);
+    if (!paragraphPlain) {
+      return;
+    }
+    btn.dataset.busy = '1';
+    const gistZh = getParagraphGist(paragraph);
+    const sentence = extractCoreSentence(paragraphPlain);
+    const context = paragraphPlain.replace(/\s+/g, ' ').trim().slice(0, CONTEXT_MAX);
+    const res = await api('POST', '/api/bookmarks', {
+      lang: state.lang,
+      term: sentence,
+      lemma: '',
+      meaning: gistZh || '',
+      note: '',
+      context,
+      source_host: location.hostname,
+      capture_type: 'sentence',
+      sentence,
+      gist_zh: gistZh,
+      page_title: document.title || '',
+      source_url: window.location.href,
+      source: 'sentence',
+    });
+    delete btn.dataset.busy;
+    if (res.ok && res.data && res.data.ok) {
+      btn.textContent = '★ 已存句';
+      setTimeout(() => {
+        if (btn.isConnected) {
+          btn.textContent = '★ 存句';
+        }
+      }, 1400);
+      return;
+    }
+    btn.textContent = '存句失败';
+    setTimeout(() => {
+      if (btn.isConnected) {
+        btn.textContent = '★ 存句';
+      }
+    }, 1400);
   }
 
   // ---- 全局监听 -----------------------------------------------------------
@@ -1420,6 +1597,11 @@
   function onDocClick(e) {
     const target = e.target;
     if (!(target instanceof Element)) {
+      return;
+    }
+    const save = target.closest('bifrost-gist-save');
+    if (save) {
+      onSaveSentence(save);
       return;
     }
     const toggle = target.closest('bifrost-gist-toggle');
@@ -1478,6 +1660,9 @@
         const domains = normalizeDomains(changes.enabledDomains.newValue);
         setEnabled(isHostEnabled(location.hostname, domains));
       }
+      if (changes.inline_gloss_enabled) {
+        setInlineGloss(changes.inline_gloss_enabled.newValue === true);
+      }
     });
 
     chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -1512,6 +1697,11 @@
         sendResponse({ ok: true });
         return false;
       }
+      if (msg.type === 'BIFROST_INLINE_GLOSS_CHANGED') {
+        setInlineGloss(msg.enabled === true);
+        sendResponse({ ok: true, inlineGloss: state.inlineGloss });
+        return false;
+      }
       return false;
     });
   }
@@ -1521,16 +1711,23 @@
     installListeners();
     let domains = DEFAULT_DOMAINS;
     let foil = true;
+    let inlineGloss = false;
     try {
-      const stored = await chrome.storage.local.get(['enabledDomains', 'foilEnabled']);
+      const stored = await chrome.storage.local.get([
+        'enabledDomains',
+        'foilEnabled',
+        'inline_gloss_enabled',
+      ]);
       domains = normalizeDomains(stored.enabledDomains);
       if (typeof stored.foilEnabled === 'boolean') {
         foil = stored.foilEnabled;
       }
+      inlineGloss = stored.inline_gloss_enabled === true;
     } catch (_err) {
       domains = DEFAULT_DOMAINS;
     }
     state.foil = foil;
+    state.inlineGloss = inlineGloss;
     state.lang = detectLang();
     state.enabled = isHostEnabled(location.hostname, domains);
     if (state.enabled) {

@@ -284,9 +284,10 @@ body {
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .actions .btn {
-  flex: 1;
+  flex: 1 1 calc(50% - 4px);
 }

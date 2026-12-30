@@ -120,3 +120,20 @@ html[data-bifrost-gist="hide"] bifrost-gist-toggle {
   cursor: pointer;
   opacity: 0.7;
 }
+
+/* 极轻的存句按钮：附着在大意条末尾，不抢正文视觉 */
+bifrost-gist-save {
+  display: inline-block;
+  margin-left: 8px;
+  font-size: 0.78em;
+  font-style: normal;
+  line-height: 1.4;
+  opacity: 0.42;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+bifrost-gist-save:hover {
+  opacity: 0.88;
+}

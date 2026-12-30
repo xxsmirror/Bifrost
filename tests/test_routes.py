@@ -39,8 +39,35 @@ class MockUserRepo:
     def get_all_settings(self) -> dict[str, str]:
         return self._settings
 
-    def add_bookmark(self, lang, term, meaning, note="", context="", source_host="") -> int:
-        self._bookmarks.append({"lang": lang, "term": term, "meaning": meaning})
+    def add_bookmark(
+        self,
+        lang,
+        term,
+        meaning="",
+        note="",
+        context="",
+        source_host="",
+        capture_type="word",
+        sentence="",
+        gist_zh="",
+        page_title="",
+        source_url="",
+        source="",
+    ) -> int:
+        self._bookmarks.append({
+            "lang": lang,
+            "term": term,
+            "meaning": meaning,
+            "note": note,
+            "context": context,
+            "source_host": source_host,
+            "capture_type": capture_type,
+            "sentence": sentence,
+            "gist_zh": gist_zh,
+            "page_title": page_title,
+            "source_url": source_url,
+            "source": source,
+        })
         return len(self._bookmarks)
 
     def get_bookmarks(self, lang: str | None = None) -> list[dict[str, Any]]:
