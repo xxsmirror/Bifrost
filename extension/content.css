@@ -22,8 +22,9 @@ bifrost-mark[data-tier="SR"] {
 /* ---- 行内微注释 -------------------------------------------------------- */
 bifrost-gloss {
   font-size: 0.72em;
+  font-style: normal;
   line-height: 1;
-  margin: 0 2px 0 1px;
+  margin: 0 2px 0 3px;
   opacity: 0.72;
   color: inherit;
   white-space: nowrap;
@@ -55,6 +56,7 @@ bifrost-gist {
   padding-left: 8px;
   border-left: 2px solid rgba(127, 127, 127, 0.25);
   font-size: 0.86em;
+  font-style: normal;
   line-height: 1.5;
   color: inherit;
   opacity: 0;

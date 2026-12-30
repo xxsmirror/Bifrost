@@ -1,6 +1,7 @@
-"""英语引擎：本地词形还原 + ECDICT 离线词典 + 词频分级 + 已掌握词过滤。
+"""英语引擎：本地词形还原 + 离线词典分级 + 已掌握词过滤。
 
-不引入 NLTK/spaCy，按 spec.md 4.1-4.3 实现轻量词形还原与难度分级。
+优先使用 dictionary_release.db（entries.level 直接分级 + lemmas 词形映射），
+兼容旧版 ecdict.db（词频排名分级），不引入 NLTK/spaCy。
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ _URL_RE = re.compile(r"https?://\S+")
 _INLINE_CODE_RE = re.compile(r"`[^`]*`")
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z'\-]*")
 
-# 常见虚词（L0 跳过：冠词/介词/代词/连词/助动词）
+# L0 跳过的基础停用词（冠词/介词/代词/连词/be 动词等）
 _STOPWORDS = {
     "a", "an", "the", "and", "or", "but", "if", "of", "at", "by", "for", "with",
     "about", "against", "between", "into", "through", "during", "before", "after",
@@ -30,7 +31,7 @@ _STOPWORDS = {
     "ought", "i'm", "i've", "i'll", "i'd", "you're", "you've", "you'll",
 }
 
-# 极简不规则动词/名词小表：变形 -> 原形
+# 极简不规则动词/名词小表：变形 -> 原形（lemmas 表未命中时的兜底）
 _IRREGULAR: dict[str, str] = {
     "went": "go", "gone": "go", "goes": "go",
     "built": "build", "building": "build",
@@ -56,7 +57,7 @@ _IRREGULAR: dict[str, str] = {
     "ate": "eat", "eaten": "eat",
     "gave": "give", "given": "give",
     "took": "take", "taken": "take",
-    "came": "come", "made": "make", "made": "make",
+    "came": "come", "made": "make",
     "saw": "see", "seen": "see",
     "said": "say", "saying": "say",
     "found": "find", "finding": "find",
@@ -95,12 +96,18 @@ _IRREGULAR: dict[str, str] = {
     "hung": "hang", "stuck": "stick", "struck": "strike",
     "sung": "sing", "rung": "ring", "swum": "swim",
     "drunk": "drink", "rang": "ring", "clung": "cling",
-    "laid": "lay", "lying": "lay",
+    "laid": "lay",
 }
+
+# 难度档位顺序：用户档位为 N 时，只标 level >= N 的词条
+_LEVEL_INDEX = {"L0": 0, "L1": 1, "L2": 2, "L3": 3}
+
+# 短语/短语动词最多由几个单词组成（用于按需生成 n-gram 查 entries）
+_PHRASE_MAX_WORDS = 4
 
 
 class EnEngine(BaseLangEngine):
-    """英语引擎：轻量词形还原 + ECDICT + 词频分级。"""
+    """英语引擎：lemmas 词形还原 + entries.level 分级 + 已掌握词过滤。"""
 
     lang = "en"
 
@@ -124,42 +131,173 @@ class EnEngine(BaseLangEngine):
         """提取英文单词并小写化。"""
         return [w.lower() for w in _WORD_RE.findall(text)]
 
-    def _lemmatize(self, word: str, dict_lookup: dict[str, dict[str, Any]]) -> str:
-        """轻量词形还原（spec.md 4.2），命中即停。"""
+    @staticmethod
+    def _suffix_candidates(word: str) -> list[str]:
+        """规则后缀剥离候选（保持原始顺序，去重）。"""
+        candidates: list[str] = []
+        seen: set[str] = set()
+
+        def add(cand: str) -> None:
+            if cand and cand != word and cand not in seen:
+                seen.add(cand)
+                candidates.append(cand)
+
+        if word.endswith("ies") and len(word) > 4:
+            add(word[:-3] + "y")
+        if word.endswith("ied") and len(word) > 4:
+            add(word[:-3] + "y")
+        if word.endswith("es") and len(word) > 3:
+            add(word[:-2])
+        if word.endswith("ed") and len(word) > 3:
+            add(word[:-1])          # -e
+            add(word[:-2])          # 直接去
+        if word.endswith("ing") and len(word) > 4:
+            add(word[:-3])          # 直接去
+            add(word[:-3] + "e")    # -e
+            if len(word) > 5 and word[-4] == word[-5]:  # 双写辅音 running -> run
+                add(word[:-4])
+        if word.endswith("s") and len(word) > 2:
+            add(word[:-1])
+        return candidates
+
+    @classmethod
+    def _fallback_candidates(cls, word: str) -> list[str]:
+        """lemmas 表未命中时的兜底候选：不规则小表 + 后缀规则。"""
+        candidates: list[str] = []
+        seen: set[str] = set()
+
+        def add(cand: str) -> None:
+            if cand and cand != word and cand not in seen:
+                seen.add(cand)
+                candidates.append(cand)
+
+        if word in _IRREGULAR:
+            add(_IRREGULAR[word])
+        for cand in cls._suffix_candidates(word):
+            add(cand)
+        return candidates
+
+    def _lemmatize(
+        self,
+        word: str,
+        dict_lookup: dict[str, dict[str, Any]],
+        lemma_map: dict[str, str] | None = None,
+    ) -> str:
+        """轻量词形还原：原词直查 -> lemmas 表 -> 不规则小表 -> 后缀规则。"""
         if not word:
             return word
-        # 1. 原词小写直接查表
+        word = word.lower()
         if word in dict_lookup:
             return word
-        # 2. 内置不规则表
+        if lemma_map and word in lemma_map:
+            return lemma_map[word]
         if word in _IRREGULAR:
             return _IRREGULAR[word]
-        # 3. 规则后缀剥离
-        candidates: list[str] = []
-        if word.endswith("ies") and len(word) > 4:
-            candidates.append(word[:-3] + "y")
-        if word.endswith("ied") and len(word) > 4:
-            candidates.append(word[:-3] + "y")
-        if word.endswith("es") and len(word) > 3:
-            candidates.append(word[:-2])
-        if word.endswith("ed") and len(word) > 3:
-            candidates.append(word[:-1])          # -e
-            candidates.append(word[:-2])          # 直接去
-            if len(word) > 4 and word[-3] == word[-4]:  # 双写辅音
-                candidates.append(word[:-2])
-        if word.endswith("ing") and len(word) > 4:
-            candidates.append(word[:-3])          # 直接去
-            candidates.append(word[:-3] + "e")    # -e
-            if len(word) > 5 and word[-4] == word[-5]:  # 双写辅音
-                candidates.append(word[:-3])
-        if word.endswith("s") and len(word) > 2:
-            candidates.append(word[:-1])
-        for cand in candidates:
+        for cand in self._suffix_candidates(word):
             if cand in dict_lookup:
                 return cand
+            if lemma_map and cand in lemma_map:
+                return lemma_map[cand]
             if cand in _IRREGULAR:
                 return _IRREGULAR[cand]
         return word
+
+    def _resolve_lemma(
+        self,
+        token: str,
+        lookup: dict[str, dict[str, Any]],
+        lemma_map: dict[str, str],
+        fallback_candidates: dict[str, list[str]],
+    ) -> str | None:
+        """解析 token 对应词元；完全无法落到词表则返回 None。"""
+        if token in lemma_map:
+            mapped = lemma_map[token]
+            if mapped in lookup or token not in lookup:
+                return mapped
+            return token
+        if token in lookup:
+            return token
+        for cand in fallback_candidates.get(token, []):
+            if cand in lookup:
+                return cand
+            if cand in lemma_map and lemma_map[cand] in lookup:
+                return lemma_map[cand]
+            if cand in _IRREGULAR and _IRREGULAR[cand] in lookup:
+                return _IRREGULAR[cand]
+        return None
+
+    def _passes_difficulty(
+        self, entry: dict[str, Any], lemma: str, token: str, difficulty: str
+    ) -> bool:
+        """按词条级别/旧版词频判定当前难度档位是否标注。"""
+        stopword = lemma in _STOPWORDS or token in _STOPWORDS
+        level = entry.get("level") or ""
+        if level:
+            user_idx = _LEVEL_INDEX.get(difficulty, 2)
+            entry_idx = _LEVEL_INDEX.get(level, 0)
+            if entry_idx < user_idx:
+                return False
+            # L0 档位：标出除极少数基础停用词外的所有词
+            if difficulty == "L0" and stopword:
+                return False
+            return True
+        # 旧版 ECDICT：按词频排名阈值过滤
+        if difficulty == "L0" and stopword:
+            return False
+        rank = entry.get("rank", 0)
+        threshold = self.difficulty_rank_threshold(difficulty)
+        if rank and rank <= threshold:
+            return False
+        return True
+
+    @staticmethod
+    def _to_word_info(term: str, lemma: str, entry: dict[str, Any]) -> WordInfo:
+        return WordInfo(
+            term=term,
+            lemma=lemma,
+            short_zh=entry.get("short_zh", ""),
+            note="",
+            source="dict",
+            full_zh=entry.get("full_zh", ""),
+            core_image=entry.get("core_image", ""),
+            nuances=entry.get("nuances", ""),
+            examples=entry.get("examples", []) or [],
+        )
+
+    def _analyze_phrases(
+        self,
+        raw_tokens: list[str],
+        tokens: list[str],
+        difficulty: str,
+        known_lower: set[str],
+        seen: set[str],
+        dict_repo: DictRepo,
+    ) -> list[WordInfo]:
+        """按需生成 n-gram 批量查 entries，支持 entry_type='phrase'（含短语动词）。"""
+        if getattr(dict_repo, "schema", "") != "release":
+            return []
+        spans: dict[str, tuple[int, int]] = {}
+        count = len(tokens)
+        for n in range(2, min(_PHRASE_MAX_WORDS, count) + 1):
+            for i in range(count - n + 1):
+                span = " ".join(tokens[i : i + n])
+                if span not in spans:
+                    spans[span] = (i, i + n)
+        if not spans:
+            return []
+        entries = dict_repo.lookup(list(spans.keys()))
+        results: list[WordInfo] = []
+        for phrase, (start, end) in spans.items():
+            entry = entries.get(phrase)
+            if not entry or entry.get("entry_type") != "phrase":
+                continue
+            if phrase in known_lower or phrase in seen:
+                continue
+            if not self._passes_difficulty(entry, phrase, phrase, difficulty):
+                continue
+            seen.add(phrase)
+            results.append(self._to_word_info(" ".join(raw_tokens[start:end]), phrase, entry))
+        return results
 
     def analyze(
         self,
@@ -168,42 +306,58 @@ class EnEngine(BaseLangEngine):
         known_words: set[str],
         dict_repo: DictRepo | None,
     ) -> list[WordInfo]:
-        """分析段落，返回本地词典能标注的难词（spec.md 4.3）。"""
+        """分析段落，返回本地词典能标注的难词（spec.md 4.2/4.3）。"""
         if dict_repo is None:
             return []
-        threshold = self.difficulty_rank_threshold(difficulty)
-        tokens = self._tokenize(text)
-        if not tokens:
+        raw_tokens = _WORD_RE.findall(text)
+        if not raw_tokens:
             return []
-        lookup = dict_repo.lookup(tokens)
+        tokens = [w.lower() for w in raw_tokens]
+        unique_tokens = list(dict.fromkeys(tokens))
+        known_lower = {w.lower() for w in known_words}
+
+        # 1. 词形还原优先查 lemmas 表（一次批量主键查询）
+        lemma_map = dict_repo.lemmatize(unique_tokens)
+
+        # 2. 一次性批量查询原词 + lemmas 映射词元
+        base_candidates = list(dict.fromkeys(unique_tokens + list(lemma_map.values())))
+        lookup = dict_repo.lookup(base_candidates)
+
+        # 3. 仅对词表未覆盖的 token 走不规则表/后缀规则兜底，再按需补查
+        fallback_candidates: dict[str, list[str]] = {}
+        extra_candidates: list[str] = []
+        for token in unique_tokens:
+            if token in lookup or token in lemma_map:
+                continue
+            cands = self._fallback_candidates(token)
+            if cands:
+                fallback_candidates[token] = cands
+                extra_candidates.extend(cands)
+        if extra_candidates:
+            extra = dict_repo.lookup(list(dict.fromkeys(extra_candidates)))
+            lookup.update(extra)
+
         results: list[WordInfo] = []
         seen: set[str] = set()
-        for token in tokens:
-            lemma = self._lemmatize(token, lookup)
+        for raw, token in zip(raw_tokens, tokens):
+            lemma = self._resolve_lemma(token, lookup, lemma_map, fallback_candidates)
+            if lemma is None:
+                continue
             # 已掌握词：任何档位一律跳过
-            if lemma in known_words:
+            if token in known_lower or lemma in known_lower:
                 continue
             if lemma in seen:
                 continue
             entry = lookup.get(lemma)
             if entry is None:
                 continue
-            rank = entry["rank"]
-            # 虚词（L0 跳过）
-            if difficulty == "L0" and lemma in _STOPWORDS:
+            if not self._passes_difficulty(entry, lemma, token, difficulty):
                 continue
-            # 词频分级：跳过 rank <= threshold 的常见词
-            if rank and rank <= threshold:
-                continue
-            # rank == 0 表示极生僻/未收录，标注
             seen.add(lemma)
-            results.append(
-                WordInfo(
-                    term=token,
-                    lemma=lemma,
-                    short_zh=entry["short_zh"],
-                    note="",
-                    source="dict",
-                )
-            )
+            results.append(self._to_word_info(raw, lemma, entry))
+
+        # 4. 短语/短语动词（entry_type='phrase'）：按需 n-gram 主键查询
+        results.extend(
+            self._analyze_phrases(raw_tokens, tokens, difficulty, known_lower, seen, dict_repo)
+        )
         return results

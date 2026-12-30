@@ -1,29 +1,66 @@
-"""dict_repo.py — ecdict.db 只读精简离线英语词典仓储。
+"""dict_repo.py — 只读精简离线英语词典仓储。
+
+优先适配 data/dictionary_release.db（entries + lemmas 两表），
+同时兼容旧版 ecdict.db（dict_en 单表）。
 
 严格只读：按需使用 WHERE word IN (?, ?, ...) 批量主键查询，
 严禁在启动时将全表载入 Python 内存。
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
 
+# 单次 SQL IN 的参数分片大小，避免触及 SQLite 变量上限
+_CHUNK_SIZE = 400
+
+
+def _chunks(items: list[str], size: int = _CHUNK_SIZE) -> list[list[str]]:
+    return [items[i : i + size] for i in range(0, len(items), size)]
+
+
+def _parse_note_json(raw: Any) -> dict[str, Any]:
+    """安全解析 entries.note_json（含 core_image / nuances / examples 等）。"""
+    if not raw or not isinstance(raw, str):
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
 
 class DictRepo:
-    """ecdict.db 只读查询仓储。"""
+    """离线词典只读查询仓储（release: entries/lemmas；legacy: dict_en）。"""
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         if not self.path.exists():
-            raise FileNotFoundError(f"ecdict.db not found: {self.path}")
+            raise FileNotFoundError(f"dict db not found: {self.path}")
         # 只读打开，避免误写
         self.conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        self.schema = self._detect_schema()
+        self.has_lemmas = self._has_table("lemmas")
+
+    def _has_table(self, name: str) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone()
+        return row is not None
+
+    def _detect_schema(self) -> str:
+        if self._has_table("entries"):
+            return "release"
+        if self._has_table("dict_en"):
+            return "legacy"
+        raise ValueError(f"未识别的词典表结构: {self.path}（缺少 entries / dict_en）")
 
     @staticmethod
     def ensure_schema(conn: sqlite3.Connection) -> None:
-        """创建 dict_en 表结构（供 build_ecdict.py 与测试使用）。"""
+        """创建旧版 dict_en 表结构（供 build_ecdict.py 与测试使用）。"""
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS dict_en (
@@ -39,37 +76,123 @@ class DictRepo:
         )
         conn.commit()
 
+    @staticmethod
+    def _case_candidates(words: list[str]) -> list[str]:
+        """生成大小写兼容的候选词形（如 ASCII / African 等保留大写的词条）。"""
+        candidates: set[str] = set()
+        for raw in words:
+            word = raw.strip()
+            if not word:
+                continue
+            low = word.lower()
+            candidates.add(word)
+            candidates.add(low)
+            candidates.add(low.capitalize())
+            candidates.add(low.upper())
+        return sorted(candidates)
+
     def lookup(self, words: list[str]) -> dict[str, dict[str, Any]]:
-        """批量主键查询：返回 {word: {phonetic, short_zh, full_zh, rank, ...}}。"""
+        """批量主键查询：返回 {小写词形: 词条信息}。"""
         if not words:
             return {}
-        # 去重并小写化
-        lowered = sorted({w.lower() for w in words if w})
-        placeholders = ",".join("?" for _ in lowered)
-        rows = self.conn.execute(
-            f"SELECT word, phonetic, short_zh, full_zh, bnc_rank, frq_rank, exchange "
-            f"FROM dict_en WHERE word IN ({placeholders})",
-            lowered,
-        ).fetchall()
+        if self.schema == "release":
+            return self._lookup_release(words)
+        return self._lookup_legacy(words)
+
+    def _lookup_release(self, words: list[str]) -> dict[str, dict[str, Any]]:
+        candidates = self._case_candidates(words)
+        if not candidates:
+            return {}
         result: dict[str, dict[str, Any]] = {}
-        for row in rows:
-            bnc = row["bnc_rank"] or 0
-            frq = row["frq_rank"] or 0
-            # rank = min(非零的 bnc_rank, frq_rank)，0 表示极生僻/未收录
-            rank = min(r for r in (bnc, frq) if r > 0) if (bnc > 0 or frq > 0) else 0
-            result[row["word"]] = {
-                "phonetic": row["phonetic"],
-                "short_zh": row["short_zh"],
-                "full_zh": row["full_zh"],
-                "bnc_rank": bnc,
-                "frq_rank": frq,
-                "rank": rank,
-                "exchange": row["exchange"],
-            }
+        for chunk in _chunks(candidates):
+            placeholders = ",".join("?" for _ in chunk)
+            rows = self.conn.execute(
+                f"SELECT word, entry_type, level, short_zh, full_zh, note_json "
+                f"FROM entries WHERE word IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                note = _parse_note_json(row["note_json"])
+                examples: list[dict[str, str]] = []
+                examples_raw = note.get("examples")
+                if isinstance(examples_raw, list):
+                    for ex in examples_raw:
+                        if isinstance(ex, dict):
+                            examples.append({
+                                "en": str(ex.get("en", "") or ""),
+                                "zh": str(ex.get("zh", "") or ""),
+                            })
+                result[row["word"].lower()] = {
+                    "word": row["word"],
+                    "entry_type": row["entry_type"],
+                    "level": row["level"],
+                    "short_zh": row["short_zh"],
+                    "full_zh": row["full_zh"],
+                    "core_image": str(note.get("core_image", "") or ""),
+                    "register_tone": str(note.get("register_tone", "") or ""),
+                    "nuances": str(note.get("nuances", "") or ""),
+                    "examples": examples,
+                    "rank": 0,
+                }
+        return result
+
+    def _lookup_legacy(self, words: list[str]) -> dict[str, dict[str, Any]]:
+        lowered = sorted({w.lower() for w in words if w})
+        if not lowered:
+            return {}
+        result: dict[str, dict[str, Any]] = {}
+        for chunk in _chunks(lowered):
+            placeholders = ",".join("?" for _ in chunk)
+            rows = self.conn.execute(
+                f"SELECT word, phonetic, short_zh, full_zh, bnc_rank, frq_rank, exchange "
+                f"FROM dict_en WHERE word IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                bnc = row["bnc_rank"] or 0
+                frq = row["frq_rank"] or 0
+                # rank = min(非零的 bnc_rank, frq_rank)，0 表示极生僻/未收录
+                rank = min(r for r in (bnc, frq) if r > 0) if (bnc > 0 or frq > 0) else 0
+                result[row["word"]] = {
+                    "word": row["word"],
+                    "entry_type": "word",
+                    "level": "",
+                    "phonetic": row["phonetic"],
+                    "short_zh": row["short_zh"],
+                    "full_zh": row["full_zh"],
+                    "core_image": "",
+                    "register_tone": "",
+                    "nuances": "",
+                    "examples": [],
+                    "bnc_rank": bnc,
+                    "frq_rank": frq,
+                    "rank": rank,
+                    "exchange": row["exchange"],
+                }
+        return result
+
+    def lemmatize(self, words: list[str]) -> dict[str, str]:
+        """批量查询 lemmas 表（variant -> lemma）；旧版词典返回空映射。"""
+        if self.schema != "release" or not self.has_lemmas or not words:
+            return {}
+        variants = sorted({w.lower() for w in words if w})
+        if not variants:
+            return {}
+        result: dict[str, str] = {}
+        for chunk in _chunks(variants):
+            placeholders = ",".join("?" for _ in chunk)
+            rows = self.conn.execute(
+                f"SELECT variant, lemma FROM lemmas WHERE variant IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                result[row["variant"].lower()] = row["lemma"]
         return result
 
     def get_rank(self, word: str) -> int:
-        """获取单词条频排名（用于难度分级快速判定）。"""
+        """获取单词频排名（仅旧版 dict_en 有词频数据，release 库返回 0）。"""
+        if self.schema != "legacy":
+            return 0
         row = self.conn.execute(
             "SELECT bnc_rank, frq_rank FROM dict_en WHERE word=?", (word.lower(),)
         ).fetchone()

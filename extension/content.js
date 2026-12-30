@@ -121,7 +121,7 @@
   }
 
   // ---- 词条归一化（兼容后端两种返回形态）---------------------------------
-  // 阶段一本地词典返回对象：{term, lemma, short_zh, note, source}
+  // 阶段一本地词典返回对象：{term, lemma, short_zh, note, source, full_zh, core_image, nuances, examples}
   // 缓存 / 阶段二返回数组：[term, short_zh, note?]
   function normalizeWords(raw, defaultSource) {
     if (!Array.isArray(raw)) {
@@ -133,6 +133,10 @@
       let lemma = '';
       let shortZh = '';
       let note = '';
+      let fullZh = '';
+      let coreImage = '';
+      let nuances = '';
+      let examples = [];
       let source = defaultSource;
       if (Array.isArray(w)) {
         term = String(w[0] === undefined || w[0] === null ? '' : w[0]);
@@ -143,6 +147,19 @@
         lemma = String(w.lemma === undefined || w.lemma === null ? '' : w.lemma);
         shortZh = String(w.short_zh === undefined || w.short_zh === null ? '' : w.short_zh);
         note = String(w.note === undefined || w.note === null ? '' : w.note);
+        fullZh = String(w.full_zh === undefined || w.full_zh === null ? '' : w.full_zh);
+        coreImage = String(w.core_image === undefined || w.core_image === null ? '' : w.core_image);
+        nuances = String(w.nuances === undefined || w.nuances === null ? '' : w.nuances);
+        if (Array.isArray(w.examples)) {
+          examples = w.examples
+            .filter((ex) => ex && typeof ex === 'object')
+            .map((ex) => ({
+              en: String(ex.en === undefined || ex.en === null ? '' : ex.en).trim(),
+              zh: String(ex.zh === undefined || ex.zh === null ? '' : ex.zh).trim(),
+            }))
+            .filter((ex) => ex.en || ex.zh)
+            .slice(0, 2);
+        }
         if (typeof w.source === 'string' && w.source) {
           source = w.source;
         }
@@ -157,13 +174,19 @@
       if (!lemma) {
         continue;
       }
-      const hasNote = Boolean(note.trim());
+      // 只有带 note 的 LLM 词才是“黑话”并触发 SR 流光；词典词与普通 LLM 词均为 R
+      const isDict = source === 'dict';
+      const hasNote = !isDict && Boolean(note.trim());
       const tier = hasNote ? 'SR' : 'R';
       out.push({
         term,
         lemma,
         shortZh: shortZh.trim(),
         note: note.trim(),
+        fullZh: fullZh.trim(),
+        coreImage: coreImage.trim(),
+        nuances: nuances.trim(),
+        examples,
         source,
         tier,
       });
@@ -259,6 +282,18 @@
     mark.setAttribute('data-source', word.source);
     if (word.note) {
       mark.setAttribute('data-note', word.note);
+    }
+    if (word.fullZh) {
+      mark.setAttribute('data-full', word.fullZh);
+    }
+    if (word.coreImage) {
+      mark.setAttribute('data-image', word.coreImage);
+    }
+    if (word.nuances) {
+      mark.setAttribute('data-nuances', word.nuances);
+    }
+    if (word.examples && word.examples.length) {
+      mark.setAttribute('data-examples', JSON.stringify(word.examples));
     }
     return mark;
   }
@@ -810,7 +845,7 @@
     '  25% { opacity: 1; }',
     '  100% { opacity: 0; transform: translateX(70%) rotate(16deg); }',
     '}',
-    '.head, .meaning, .note, .actions { position: relative; z-index: 1; }',
+    '.head, .meaning, .full, .note, .image, .nuances, .example, .actions { position: relative; z-index: 1; }',
     '.head { display: flex; align-items: baseline; gap: 8px; }',
     '.term { font-size: 15px; font-weight: 600; }',
     '.badge {',
@@ -819,7 +854,12 @@
     '  white-space: nowrap; flex-shrink: 0; align-self: flex-start;',
     '}',
     '.meaning { margin-top: 6px; }',
+    '.full { margin-top: 4px; font-size: 12px; color: var(--muted); }',
     '.note { margin-top: 4px; font-size: 12px; color: var(--muted); }',
+    '.image { margin-top: 6px; font-size: 12px; color: var(--muted); }',
+    '.nuances { margin-top: 4px; font-size: 12px; color: var(--muted); }',
+    '.example { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--edge);',
+    '  font-size: 12px; color: var(--muted); }',
     '.actions { display: flex; gap: 8px; margin-top: 10px; }',
     '.btn {',
     '  flex: 1; padding: 5px 8px; border-radius: 8px; cursor: pointer;',
@@ -934,8 +974,16 @@
 
     refs.meaning = document.createElement('div');
     refs.meaning.className = 'meaning';
+    refs.full = document.createElement('div');
+    refs.full.className = 'full';
     refs.note = document.createElement('div');
     refs.note.className = 'note';
+    refs.image = document.createElement('div');
+    refs.image.className = 'image';
+    refs.nuances = document.createElement('div');
+    refs.nuances.className = 'nuances';
+    refs.example = document.createElement('div');
+    refs.example.className = 'example';
 
     const actions = document.createElement('div');
     actions.className = 'actions';
@@ -956,7 +1004,11 @@
     cardEl.appendChild(edge);
     cardEl.appendChild(head);
     cardEl.appendChild(refs.meaning);
+    cardEl.appendChild(refs.full);
     cardEl.appendChild(refs.note);
+    cardEl.appendChild(refs.image);
+    cardEl.appendChild(refs.nuances);
+    cardEl.appendChild(refs.example);
     cardEl.appendChild(actions);
 
     shadow.appendChild(style);
@@ -1017,23 +1069,49 @@
     ensureCard();
     currentMark = mark;
     const d = mark.dataset;
+    let examples = [];
+    try {
+      const parsed = JSON.parse(d.examples || '[]');
+      if (Array.isArray(parsed)) {
+        examples = parsed;
+      }
+    } catch (_err) {
+      examples = [];
+    }
     currentWord = {
       term: d.term || mark.textContent || '',
       lemma: d.lemma || '',
       shortZh: d.short || '',
       note: d.note || '',
+      fullZh: d.full || '',
+      coreImage: d.image || '',
+      nuances: d.nuances || '',
+      examples,
       source: d.source || 'dict',
       tier: d.tier === 'SR' ? 'SR' : 'R',
     };
     refs.term.textContent = currentWord.term;
-    if (currentWord.note) {
+    const isDict = currentWord.source === 'dict';
+    const isSlang = !isDict && Boolean(currentWord.note);
+    if (isSlang) {
       refs.badge.textContent = '黑话';
     } else {
-      refs.badge.textContent = currentWord.source === 'dict' ? '词典' : '重点词';
+      refs.badge.textContent = isDict ? '词典' : '重点词';
     }
     refs.meaning.textContent = currentWord.shortZh || '（暂无释义）';
+    refs.full.textContent = currentWord.fullZh;
+    refs.full.hidden = !currentWord.fullZh || currentWord.fullZh === currentWord.shortZh;
     refs.note.textContent = currentWord.note;
     refs.note.hidden = !currentWord.note;
+    refs.image.textContent = currentWord.coreImage;
+    refs.image.hidden = !currentWord.coreImage;
+    refs.nuances.textContent = currentWord.nuances;
+    refs.nuances.hidden = !currentWord.nuances;
+    const firstEx = currentWord.examples[0];
+    refs.example.textContent = firstEx
+      ? (firstEx.en || '') + (firstEx.zh ? (firstEx.en ? ' — ' : '') + firstEx.zh : '')
+      : '';
+    refs.example.hidden = !refs.example.textContent;
     refs.known.disabled = false;
     refs.known.textContent = '✓ 认识了';
     refs.star.disabled = false;

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from bifrost.storage.dict_repo import DictRepo
 
@@ -12,9 +12,13 @@ class WordInfo:
     """单个难词标注结果。"""
     term: str          # 原文词或短语
     lemma: str         # 还原后的词元小写
-    short_zh: str      # 2-6 字贴合语境中文义
-    note: str = ""     # 黑话/隐喻补充说明（15 字内）
+    short_zh: str      # 2-6 字贴合语境中文义（行内微注释）
+    note: str = ""     # 黑话/隐喻补充说明（15 字内，LLM 词专用）
     source: str = "dict"  # dict | slang | cache
+    full_zh: str = ""  # 完整简要释义（悬浮闪卡）
+    core_image: str = ""  # 意象/核心画面（悬浮闪卡）
+    nuances: str = ""  # 用法/易混辨析
+    examples: list[dict[str, str]] = field(default_factory=list)  # 例句 [{en, zh}]
 
 
 class BaseLangEngine(ABC):
@@ -40,7 +44,7 @@ class BaseLangEngine(ABC):
 
     @staticmethod
     def difficulty_rank_threshold(difficulty: str) -> int:
-        """L0-L3 对应的词频排名跳过阈值。"""
+        """L0-L3 对应的词频排名跳过阈值（旧版 ecdict.db 兼容用）。"""
         return {
             "L0": 500,
             "L1": 2000,

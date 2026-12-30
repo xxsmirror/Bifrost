@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import sqlite3
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -28,6 +30,12 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 LOG_DIR = PROJECT_ROOT / "logs"
 LOG_FILE = LOG_DIR / "bifrost.log"
 DATA_DIR = PROJECT_ROOT / "data"
+
+
+def _resolve_data_dir() -> Path:
+    """允许通过 BIFROST_DATA_DIR 覆盖数据目录（测试隔离用）。"""
+    env_dir = os.environ.get("BIFROST_DATA_DIR")
+    return Path(env_dir) if env_dir else DATA_DIR
 
 
 def _setup_logging(log_level: str) -> None:
@@ -87,14 +95,24 @@ def create_app() -> FastAPI:
     )
 
     # 初始化三库存储
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    user_repo = UserRepo(DATA_DIR / "user.db")
-    cache_repo = CacheRepo(DATA_DIR / "cache.db")
-    try:
-        dict_repo = DictRepo(DATA_DIR / "ecdict.db")
-    except FileNotFoundError:
-        logger.warning("ecdict.db 未找到，离线词典功能降级为空")
-        dict_repo = None  # type: ignore[assignment]
+    data_dir = _resolve_data_dir()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    user_repo = UserRepo(data_dir / "user.db")
+    cache_repo = CacheRepo(data_dir / "cache.db")
+    # 优先加载大模型清洗后的 dictionary_release.db，旧版 ecdict.db 兜底
+    dict_repo = None
+    for dict_name in ("dictionary_release.db", "ecdict.db"):
+        dict_path = data_dir / dict_name
+        if not dict_path.exists():
+            continue
+        try:
+            dict_repo = DictRepo(dict_path)
+            logger.info("离线词典已加载: %s (schema=%s)", dict_name, dict_repo.schema)
+            break
+        except (ValueError, sqlite3.Error, OSError) as exc:
+            logger.warning("离线词典 %s 打开失败: %s", dict_name, exc)
+    if dict_repo is None:
+        logger.warning("离线词典未找到，离线词典功能降级为空")
 
     # 初始化 LLM 路由器
     cfg = get_config()

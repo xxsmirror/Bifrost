@@ -141,6 +141,10 @@ def create_router(deps: RouterDeps) -> APIRouter:
                         "short_zh": w.short_zh,
                         "note": w.note,
                         "source": w.source,
+                        "full_zh": w.full_zh,
+                        "core_image": w.core_image,
+                        "nuances": w.nuances,
+                        "examples": w.examples,
                     }
                     for w in words
                 ],

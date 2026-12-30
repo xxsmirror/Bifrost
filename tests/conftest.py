@@ -1,10 +1,19 @@
 """pytest 共享 fixtures：临时数据库隔离（严禁污染 data/ 真实文件）。"""
 from __future__ import annotations
 
+import atexit
+import os
+import shutil
 import sqlite3
+import tempfile
 from pathlib import Path
 
 import pytest
+
+# 在任何模块导入 bifrost.main 前隔离数据目录，严禁触碰真实 data/ 文件
+_CONFTEST_DATA_DIR = Path(tempfile.mkdtemp(prefix="bifrost-test-data-"))
+os.environ.setdefault("BIFROST_DATA_DIR", str(_CONFTEST_DATA_DIR))
+atexit.register(shutil.rmtree, _CONFTEST_DATA_DIR, ignore_errors=True)
 
 from bifrost.storage.cache_repo import CacheRepo
 from bifrost.storage.dict_repo import DictRepo
