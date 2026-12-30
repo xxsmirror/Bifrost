@@ -265,18 +265,9 @@ class EnEngine(BaseLangEngine):
             examples=entry.get("examples", []) or [],
         )
 
-    def _analyze_phrases(
-        self,
-        raw_tokens: list[str],
-        tokens: list[str],
-        difficulty: str,
-        known_lower: set[str],
-        seen: set[str],
-        dict_repo: DictRepo,
-    ) -> list[WordInfo]:
-        """按需生成 n-gram 批量查 entries，支持 entry_type='phrase'（含短语动词）。"""
-        if getattr(dict_repo, "schema", "") != "release":
-            return []
+    @staticmethod
+    def _collect_phrase_spans(tokens: list[str]) -> dict[str, tuple[int, int]]:
+        """生成 n-gram 短语候选及其在句中的 token 区间（保持顺序、去重）。"""
         spans: dict[str, tuple[int, int]] = {}
         count = len(tokens)
         for n in range(2, min(_PHRASE_MAX_WORDS, count) + 1):
@@ -284,12 +275,40 @@ class EnEngine(BaseLangEngine):
                 span = " ".join(tokens[i : i + n])
                 if span not in spans:
                     spans[span] = (i, i + n)
-        if not spans:
+        return spans
+
+    def _prepare_phrase_entries(
+        self, token_lists: list[list[str]], dict_repo: DictRepo
+    ) -> dict[str, dict[str, Any]]:
+        """整批一次性查询短语候选（entry_type='phrase'），避免逐段查库。"""
+        if getattr(dict_repo, "schema", "") != "release":
+            return {}
+        all_spans: list[str] = []
+        seen: set[str] = set()
+        for tokens in token_lists:
+            for span in self._collect_phrase_spans(tokens):
+                if span not in seen:
+                    seen.add(span)
+                    all_spans.append(span)
+        if not all_spans:
+            return {}
+        return dict_repo.lookup(all_spans)
+
+    def _analyze_phrases(
+        self,
+        raw_tokens: list[str],
+        tokens: list[str],
+        difficulty: str,
+        known_lower: set[str],
+        seen: set[str],
+        phrase_entries: dict[str, dict[str, Any]],
+    ) -> list[WordInfo]:
+        """使用整批预查的词条标注短语/短语动词（entry_type='phrase'）。"""
+        if not phrase_entries:
             return []
-        entries = dict_repo.lookup(list(spans.keys()))
         results: list[WordInfo] = []
-        for phrase, (start, end) in spans.items():
-            entry = entries.get(phrase)
+        for phrase, (start, end) in self._collect_phrase_spans(tokens).items():
+            entry = phrase_entries.get(phrase)
             if not entry or entry.get("entry_type") != "phrase":
                 continue
             if phrase in known_lower or phrase in seen:
@@ -300,24 +319,58 @@ class EnEngine(BaseLangEngine):
             results.append(self._to_word_info(" ".join(raw_tokens[start:end]), phrase, entry))
         return results
 
-    def analyze(
+    def _analyze_tokens(
         self,
-        text: str,
+        raw_tokens: list[str],
+        tokens: list[str],
+        difficulty: str,
+        known_lower: set[str],
+        lookup: dict[str, dict[str, Any]],
+        lemma_map: dict[str, str],
+        fallback_candidates: dict[str, list[str]],
+        phrase_entries: dict[str, dict[str, Any]],
+    ) -> list[WordInfo]:
+        results: list[WordInfo] = []
+        seen: set[str] = set()
+        for raw, token in zip(raw_tokens, tokens):
+            lemma = self._resolve_lemma(token, lookup, lemma_map, fallback_candidates)
+            if lemma is None:
+                continue
+            # 已掌握词：任何档位一律跳过
+            if token in known_lower or lemma in known_lower:
+                continue
+            if lemma in seen:
+                continue
+            entry = lookup.get(lemma)
+            if entry is None:
+                continue
+            if not self._passes_difficulty(entry, lemma, token, difficulty):
+                continue
+            seen.add(lemma)
+            results.append(self._to_word_info(raw, lemma, entry))
+        results.extend(
+            self._analyze_phrases(raw_tokens, tokens, difficulty, known_lower, seen, phrase_entries)
+        )
+        return results
+
+    def analyze_batch(
+        self,
+        texts: list[str],
         difficulty: str,
         known_words: set[str],
         dict_repo: DictRepo | None,
-    ) -> list[WordInfo]:
-        """分析段落，返回本地词典能标注的难词（spec.md 4.2/4.3）。"""
+    ) -> list[list[WordInfo]]:
+        """批量分析多段文本：整批共享词典查询，大幅减少 SQLite 往返次数。"""
         if dict_repo is None:
-            return []
-        raw_tokens = _WORD_RE.findall(text)
-        if not raw_tokens:
-            return []
-        tokens = [w.lower() for w in raw_tokens]
-        unique_tokens = list(dict.fromkeys(tokens))
+            return [[] for _ in texts]
+        raw_lists = [_WORD_RE.findall(text) for text in texts]
+        token_lists = [[w.lower() for w in raw] for raw in raw_lists]
+        unique_tokens = list(dict.fromkeys(token for tokens in token_lists for token in tokens))
+        if not unique_tokens:
+            return [[] for _ in texts]
         known_lower = {w.lower() for w in known_words}
 
-        # 1. 词形还原优先查 lemmas 表（一次批量主键查询）
+        # 1. 词形还原优先查 lemmas 表（整批一次批量主键查询）
         lemma_map = dict_repo.lemmatize(unique_tokens)
 
         # 2. 一次性批量查询原词 + lemmas 映射词元
@@ -338,27 +391,31 @@ class EnEngine(BaseLangEngine):
             extra = dict_repo.lookup(list(dict.fromkeys(extra_candidates)))
             lookup.update(extra)
 
-        results: list[WordInfo] = []
-        seen: set[str] = set()
-        for raw, token in zip(raw_tokens, tokens):
-            lemma = self._resolve_lemma(token, lookup, lemma_map, fallback_candidates)
-            if lemma is None:
-                continue
-            # 已掌握词：任何档位一律跳过
-            if token in known_lower or lemma in known_lower:
-                continue
-            if lemma in seen:
-                continue
-            entry = lookup.get(lemma)
-            if entry is None:
-                continue
-            if not self._passes_difficulty(entry, lemma, token, difficulty):
-                continue
-            seen.add(lemma)
-            results.append(self._to_word_info(raw, lemma, entry))
+        # 4. 短语/短语动词（entry_type='phrase'）：整批一次性 n-gram 主键查询
+        phrase_entries = self._prepare_phrase_entries(token_lists, dict_repo)
 
-        # 4. 短语/短语动词（entry_type='phrase'）：按需 n-gram 主键查询
-        results.extend(
-            self._analyze_phrases(raw_tokens, tokens, difficulty, known_lower, seen, dict_repo)
-        )
-        return results
+        return [
+            self._analyze_tokens(
+                raw_tokens,
+                tokens,
+                difficulty,
+                known_lower,
+                lookup,
+                lemma_map,
+                fallback_candidates,
+                phrase_entries,
+            )
+            if raw_tokens
+            else []
+            for raw_tokens, tokens in zip(raw_lists, token_lists)
+        ]
+
+    def analyze(
+        self,
+        text: str,
+        difficulty: str,
+        known_words: set[str],
+        dict_repo: DictRepo | None,
+    ) -> list[WordInfo]:
+        """分析段落，返回本地词典能标注的难词（spec.md 4.2/4.3）。"""
+        return self.analyze_batch([text], difficulty, known_words, dict_repo)[0]

@@ -83,21 +83,6 @@ class DictRepo:
         )
         conn.commit()
 
-    @staticmethod
-    def _case_candidates(words: list[str]) -> list[str]:
-        """生成大小写兼容的候选词形（如 ASCII / African 等保留大写的词条）。"""
-        candidates: set[str] = set()
-        for raw in words:
-            word = raw.strip()
-            if not word:
-                continue
-            low = word.lower()
-            candidates.add(word)
-            candidates.add(low)
-            candidates.add(low.capitalize())
-            candidates.add(low.upper())
-        return sorted(candidates)
-
     def lookup(self, words: list[str]) -> dict[str, dict[str, Any]]:
         """批量主键查询：返回 {小写词形: 词条信息}。"""
         if not words:
@@ -106,18 +91,36 @@ class DictRepo:
             return self._lookup_release(words)
         return self._lookup_legacy(words)
 
-    def _lookup_release(self, words: list[str]) -> dict[str, dict[str, Any]]:
-        candidates = self._case_candidates(words)
-        if not candidates:
-            return {}
-        result: dict[str, dict[str, Any]] = {}
+    def _query_release_rows(self, candidates: list[str]) -> list[sqlite3.Row]:
+        rows: list[sqlite3.Row] = []
         for chunk in _chunks(candidates):
             placeholders = ",".join("?" for _ in chunk)
-            rows = self.conn.execute(
-                f"SELECT word, entry_type, level, short_zh, full_zh, note_json "
-                f"FROM entries WHERE word IN ({placeholders})",
-                chunk,
-            ).fetchall()
+            rows.extend(
+                self.conn.execute(
+                    f"SELECT word, entry_type, level, short_zh, full_zh, note_json "
+                    f"FROM entries WHERE word IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+            )
+        return rows
+
+    def _lookup_release(self, words: list[str]) -> dict[str, dict[str, Any]]:
+        # 两段式大小写兼容：先查原词/小写（覆盖绝大多数词条），未命中的单词再补查首字母大写/全大写
+        primary: list[str] = []
+        seen: set[str] = set()
+        for raw in words:
+            word = raw.strip()
+            if not word:
+                continue
+            for cand in (word, word.lower()):
+                if cand not in seen:
+                    seen.add(cand)
+                    primary.append(cand)
+        if not primary:
+            return {}
+        result: dict[str, dict[str, Any]] = {}
+
+        def absorb(rows: list[sqlite3.Row]) -> None:
             for row in rows:
                 note = _parse_note_json(row["note_json"])
                 examples: list[dict[str, str]] = []
@@ -141,6 +144,25 @@ class DictRepo:
                     "examples": examples,
                     "rank": 0,
                 }
+
+        absorb(self._query_release_rows(primary))
+
+        # 仅对未命中的单个单词补查保留大写的词条（如 ASCII / African）；短语统一小写存储，跳过补查
+        fallback: list[str] = []
+        fallback_seen: set[str] = set()
+        for raw in words:
+            word = raw.strip()
+            if not word or " " in word:
+                continue
+            if word.lower() in result:
+                continue
+            low = word.lower()
+            for cand in (low.capitalize(), low.upper()):
+                if cand not in seen and cand not in fallback_seen:
+                    fallback_seen.add(cand)
+                    fallback.append(cand)
+        if fallback:
+            absorb(self._query_release_rows(fallback))
         return result
 
     def _lookup_legacy(self, words: list[str]) -> dict[str, dict[str, Any]]:

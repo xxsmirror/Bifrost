@@ -1,9 +1,9 @@
 # HANDOFF.md — Bifrost 项目交接与进度追踪
 
 ## 当前状态
-- **阶段**：**Slice 3（MV3 浏览器插件）已完成**，并已接入大模型清洗版 `data/dictionary_release.db` 词库。
-- **运行环境**：Conda 环境 `bifrost`（Python 3.11），Windows（PowerShell）。
-- **仓库状态**：Slice 0–3 代码已提交，准备进入 Slice 4。
+- **阶段**：**Slice 4（Odin 协同模式 + Windows 静默后台启停 + 轻量性能验证）已完成开发与自动化验证，待人工验收后执行最终 `git commit` / `v0.1.0` 封板标签**。
+- **运行环境**：Conda 环境 `bifrost`（Python 3.11，本机位于 `E:\PythonEnvironment\conda\envs\bifrost`），Windows（PowerShell）。
+- **仓库状态**：Slice 0–3 代码已提交；Slice 4 变更位于工作区待验收提交。
 
 ## Slice 0 验收记录（已通过）
 1. `pip install -e ".[dev]"` 成功，仅安装 fastapi/uvicorn/httpx/pyyaml + pytest/pytest-asyncio，无重型无关依赖。
@@ -45,9 +45,30 @@
 4. 测试：`pytest -v` 全部通过（93 passed），新增 `tests/test_dictionary_release.py` 覆盖新词库表结构；`BIFROST_DATA_DIR` 支持测试目录隔离。
 5. 后续体验修复：`/api/analyze/local` 命中缓存后仍按最新 `difficulty` 合并本地词典结果（LLM 词优先）；Popup 切换难度即时发消息前端无损重渲染并保留大意；悬浮卡升级四档金属位阶与更宽排版，内部独立滚动避免扫光层撑出异常滚动条。
 
-## 下一步任务（Slice 4：Windows 无感常驻与收尾打磨）
-- **范围**：`scripts/start_bifrost.bat`、`scripts/stop_bifrost.bat`、`scripts/toggle_autostart.bat`（基于 `pythonw.exe` 无黑框运行）、内存与空载 CPU 压测、文档收尾。
-- **验收**：双击无黑框启动，任务管理器确认空载 CPU 0%、内存 <= 60 MB，开机自启切换正常，全套 `pytest` 通过并打 `v0.1.0` 封板标签。
+## Slice 4 实施记录（待人工验收）
+1. **Odin（Huginn）协同开关**：
+   - `config/providers.example.yaml` 新增可选 `odin` 块（`enabled`/`base_url`/`api_key`/`model`/`proxy`/`timeout_seconds`/`cooldown_seconds`）；`config.py` 解析为 `OdinConfig`，并兼容 `huginn` 别名。
+   - `user.db.settings` 新增默认 `odin_collab_enabled=false`；`GET/PATCH /api/settings` 支持布尔运行时切换并即时下发到 `LLMRouter`，无需重启。
+   - `llm/router.py`：开关开启且 `odin` 已配置时优先发往 `huginn`；连接拒绝、读超时、429/5xx 或解析失败时静默降级到本地独立通道池并施加 `cooldown_seconds` 冷却，冷却期内直接跳过；`/api/health` 新增 `mode`（`odin_collab`/`standalone`）与 `odin_available`。
+   - `extension/popup.html` / `popup.js`：新增紧凑的 `Odin 协同模式（开 / 关）` 开关，顶部状态栏新增“运行模式”显示 `Huginn 协同` / `独立通道`。
+2. **Windows 静默后台启停**：
+   - `scripts/start_bifrost.bat`：自动定位 bifrost 环境的 `pythonw.exe`（支持 `BIFROST_PYTHONW` 覆盖），通过 `data/bifrost.pid` 与 `/api/health`（curl 带 `--noproxy "*"`）防重复启动，PowerShell `Start-Process -WindowStyle Hidden` 带 stdout/stderr 重定向拉起（实测 pythonw 无有效重定向句柄时 uvicorn 会立即退出），uvicorn 日志超 5 MB 滚动为 `.old`。
+   - `scripts/start_bifrost.vbs`：隐藏 CMD 窗口调用启动脚本，便于双击与开机自启。
+   - `scripts/stop_bifrost.bat`：按 PID 文件精准结束（校验 python 镜像），兜底按 18420 端口 LISTENING 进程清理，并删除 PID 文件。
+   - `scripts/toggle_autostart.bat`：通过 PowerShell 在 Startup 目录创建/移除 `Bifrost.lnk`（指向 `wscript.exe start_bifrost.vbs`）。
+   - `main.py`：日志改为写入 `data/logs/bifrost.log`（随 `BIFROST_DATA_DIR` 隔离，2 MB × 4 轮转）；无控制台时（pythonw）不挂载 StreamHandler；启动写入 `data/bifrost.pid`、关闭清理；`.gitignore` 新增 `data/*.pid`。
+3. **轻量性能与内存验证**：
+   - 新增 `scripts/bench_local.py`：模拟 20 段英文分别测 L0/L2 调用 `/api/analyze/local`，优先 HTTP 连本机后端并读取 PID 报告 RSS，未启动时回退进程内 TestClient（临时目录 + 硬链接真实词典）。
+   - 为保证 20 段单批 < 50 ms，新增 `EnEngine.analyze_batch` 整批共享 `lemmas`/词条/短语 n-gram 查词（`routes.py` 的 `/api/analyze/local` 使用整批路径），并将 `DictRepo._lookup_release` 改为两段式大小写兼容查询减少无效候选。
+   - 实测（真实后台 HTTP 服务，12 轮）：L0 平均 ~45.7 ms、L2 平均 ~40.0 ms（均 PASS < 50 ms）；常驻内存 RSS ~56–61 MB。
+4. **测试与文档**：
+   - 新增 `tests/test_odin_collab.py`（配置解析、开关关闭/开启优先 Huginn/ConnectError、ReadTimeout、429 降级并冷却、health 模式字段与运行时 PATCH 切换、未配置时 `odin_available=false`），`test_dictionary_release.py` 新增批量/单段一致性测试。
+   - 全量 `pytest -q`：**102 passed**。
+   - 新增 `README.md`，补充后台启停、开机自启、Odin 协同配置与基准脚本说明。
+
+## 下一步任务
+- 人工验收 Slice 4（`pytest -v`、脚本启停/开机自启、Popup Odin 开关与模式显示、`bench_local.py`）。
+- 验收通过后执行最终 `git commit` 并打 `v0.1.0` 封板标签。
 
 ## 已知注意事项与防踩坑记录
 - Windows PowerShell 不支持 `&&` 连接多条命令，所有运行指令需分多行给出。
@@ -55,3 +76,6 @@
 - 离线词典（优先 `dictionary_release.db`，回退 `ecdict.db`）严禁在启动时全表加载进内存，必须走 SQLite 按需主键查询。
 - 测试涉及三库时务必保持 `tmp_path` / `BIFROST_DATA_DIR` 隔离，避免受真实 `data/user.db` 设置影响。
 - Slice 0 测试存在一条 Starlette/httpx 弃用告警（`TestClient` 建议 `httpx2`），不影响功能，Slice 1 可择机处理。
+- Windows 下 `pythonw.exe` 无控制台，若不用 `Start-Process -RedirectStandardOutput/-RedirectStandardError` 提供有效 stdout/stderr 句柄，uvicorn 会立即退出；且 `start "..." pythonw >> log` 的重定向不会传递给子进程。
+- 非交互环境（脚本/CI）下 `timeout /t` 会因输入重定向报错，批处理等待应使用 `ping -n 2 127.0.0.1 >nul`。
+- 本机若配置了系统代理，脚本内 curl 探测 `127.0.0.1` 需加 `--noproxy "*"`，Python 侧 httpx 已统一 `trust_env=False`。

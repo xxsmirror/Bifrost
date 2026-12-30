@@ -15,6 +15,7 @@
   let domains = DEFAULT_DOMAINS.slice();
   let currentDifficulty = 'L2';
   let currentGist = 'subtle';
+  let odinCollabEnabled = false;
 
   // ---- 通信 ---------------------------------------------------------------
   function api(method, path, body) {
@@ -115,6 +116,8 @@
       const stats = res.data.stats || {};
       dot.className = 'dot on';
       statusText.textContent = `后端已连接 v${res.data.version || ''}`;
+      const mode = res.data.mode === 'odin_collab' ? 'odin_collab' : 'standalone';
+      $('modeText').textContent = mode === 'odin_collab' ? 'Huginn 协同' : '独立通道';
       $('providers').textContent = (res.data.active_providers || []).join('、') || '无';
       $('cacheHits').textContent = String(
         stats.cache_hits === undefined ? '—' : stats.cache_hits
@@ -124,6 +127,7 @@
     }
     dot.className = 'dot off';
     statusText.textContent = '后端未连接（127.0.0.1:18420）';
+    $('modeText').textContent = '—';
     $('providers').textContent = '—';
     $('cacheHits').textContent = '—';
     $('llmCalls').textContent = '—';
@@ -180,6 +184,10 @@
     if (typeof s.gist_mode === 'string') {
       currentGist = s.gist_mode;
       markSegment('gistMode', s.gist_mode);
+    }
+    if (typeof s.odin_collab_enabled === 'string') {
+      odinCollabEnabled = s.odin_collab_enabled.toLowerCase() === 'true';
+      renderOdin();
     }
     await notifyContent({
       type: 'BIFROST_SETTINGS_CHANGED',
@@ -240,6 +248,35 @@
     await chrome.storage.local.set({ foilEnabled: next });
   }
 
+  // ---- Odin 协同开关（运行时生效，无需重启后端） --------------------------
+  function renderOdin() {
+    $('odinCollab').setAttribute('aria-checked', String(odinCollabEnabled));
+    $('odinLabel').textContent = `Odin 协同模式（${odinCollabEnabled ? '开' : '关'}）`;
+  }
+
+  async function onOdin() {
+    const next = !odinCollabEnabled;
+    odinCollabEnabled = next;
+    renderOdin();
+    const res = await api('PATCH', '/api/settings', { odin_collab_enabled: next });
+    if (!res.ok || !res.data || !res.data.ok) {
+      odinCollabEnabled = !next;
+      renderOdin();
+      $('odinHint').textContent = 'Odin 协同开关同步失败';
+      return;
+    }
+    const health = await api('GET', '/api/health');
+    renderHealth(health);
+    const available = Boolean(health.ok && health.data && health.data.odin_available);
+    if (!next) {
+      $('odinHint').textContent = '已关闭：仅使用本地独立通道';
+    } else if (!available) {
+      $('odinHint').textContent = 'Odin 未配置或冷却中，已自动走独立通道';
+    } else {
+      $('odinHint').textContent = '已开启：优先走 Huginn，断线自动静默降级';
+    }
+  }
+
   // ---- 导入导出 -----------------------------------------------------------
   async function onExport() {
     const msg = $('ioMsg');
@@ -283,6 +320,7 @@
   async function init() {
     $('toggleSite').addEventListener('click', onToggleSite);
     $('foil').addEventListener('click', onFoil);
+    $('odinCollab').addEventListener('click', onOdin);
     $('exportBtn').addEventListener('click', onExport);
     $('importBtn').addEventListener('click', () => $('importFile').click());
     $('importFile').addEventListener('change', (e) => {
@@ -315,8 +353,15 @@
       $('siteHint').textContent = '当前页面未注入脚本，刷新页面后生效';
     }
 
-    renderHealth(await api('GET', '/api/health'));
+    const health = await api('GET', '/api/health');
+    renderHealth(health);
     await refreshSettings();
+    if (odinCollabEnabled) {
+      const available = Boolean(health.ok && health.data && health.data.odin_available);
+      $('odinHint').textContent = available
+        ? '已开启：优先走 Huginn，断线自动静默降级'
+        : 'Odin 未配置或冷却中，已自动走独立通道';
+    }
   }
 
   init();

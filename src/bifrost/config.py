@@ -26,10 +26,23 @@ class ServerConfig:
 
 
 @dataclass
+class OdinConfig:
+    """可选 Odin（Huginn）协同端点配置：零强依赖，未配置时不启用。"""
+    enabled: bool = False
+    base_url: str = ""
+    api_key: str = ""
+    model: str = "bifrost-huginn"
+    proxy: str = ""
+    timeout_seconds: float = 4.0
+    cooldown_seconds: float = 30.0
+
+
+@dataclass
 class AppConfig:
     server: ServerConfig = field(default_factory=ServerConfig)
     batching: dict[str, Any] = field(default_factory=dict)
     providers: list[dict[str, Any]] = field(default_factory=list)
+    odin: OdinConfig = field(default_factory=OdinConfig)
     source_path: Path | None = None
 
 
@@ -66,10 +79,22 @@ def load_config() -> AppConfig:
         item["extra_body"] = dict(extra_body) if isinstance(extra_body, dict) else {}
         providers.append(item)
 
+    odin_raw = raw.get("odin") or raw.get("huginn") or {}
+    odin = OdinConfig(
+        enabled=bool(odin_raw.get("enabled", False)),
+        base_url=str(odin_raw.get("base_url", "") or "").strip(),
+        api_key=str(odin_raw.get("api_key", "") or "").strip(),
+        model=str(odin_raw.get("model", "bifrost-huginn") or "").strip() or "bifrost-huginn",
+        proxy=str(odin_raw.get("proxy", "") or "").strip(),
+        timeout_seconds=float(odin_raw.get("timeout_seconds", 4.0)),
+        cooldown_seconds=float(odin_raw.get("cooldown_seconds", 30.0)),
+    )
+
     return AppConfig(
         server=server,
         batching=raw.get("batching", {}) or {},
         providers=providers,
+        odin=odin,
         source_path=path,
     )
 

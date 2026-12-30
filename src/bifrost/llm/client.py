@@ -34,12 +34,12 @@ class LLMClient:
         self.extra_body = dict(extra_body) if extra_body else {}
         # 代理配置：空字符串表示直连
         proxy_url = proxy if proxy else None
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
         self._client = httpx.AsyncClient(
             base_url=self.base_url,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
+            headers=headers,
             proxy=proxy_url,
             trust_env=False,   # 忽略系统 HTTP_PROXY/HTTPS_PROXY 环境变量，proxy="" 时真直连
             timeout=timeout,

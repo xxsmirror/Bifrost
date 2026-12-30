@@ -48,3 +48,15 @@ providers:
     proxy: "http://127.0.0.1:7897"
     max_concurrency: 2
     cooldown_429_sec: 90
+
+# 可选：Odin (Huginn) 协同端点（OpenAI 兼容）。
+# 默认关闭；开启后可在插件 Popup 或 PATCH /api/settings 运行时切换 odin_collab_enabled。
+# Huginn 未启动/超时/429/5xx 时自动静默降级到上面的独立通道池，并施加短冷却。
+odin:
+  enabled: false
+  base_url: "http://127.0.0.1:18421/v1"   # Huginn OpenAI 兼容端点，留空表示不可用
+  api_key: ""                              # 可选；本地端点可留空
+  model: "bifrost-huginn"                  # 默认路由模型名
+  proxy: ""                                # 留空表示本地直连
+  timeout_seconds: 4.0
+  cooldown_seconds: 30.0                   # 失败后的短暂冷却秒数

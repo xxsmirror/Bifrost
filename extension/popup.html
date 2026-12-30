@@ -17,6 +17,10 @@
 
       <section class="meta">
         <div class="row">
+          <span class="k">运行模式</span>
+          <span id="modeText" class="v">—</span>
+        </div>
+        <div class="row">
           <span class="k">活跃通道</span>
           <span id="providers" class="v">—</span>
         </div>
@@ -65,6 +69,14 @@
           <span class="knob"></span>
         </button>
       </section>
+
+      <section class="block row-between">
+        <div id="odinLabel" class="label">Odin 协同模式（关）</div>
+        <button id="odinCollab" class="switch" type="button" role="switch" aria-checked="false">
+          <span class="knob"></span>
+        </button>
+      </section>
+      <div id="odinHint" class="hint"></div>
 
       <section class="block">
         <div class="label">便携数据</div>

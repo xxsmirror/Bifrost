@@ -249,6 +249,21 @@ def test_known_phrase_skipped(release_repo: DictRepo) -> None:
     assert "act up" not in {r.lemma for r in results}
 
 
+def test_analyze_batch_matches_single(release_repo: DictRepo) -> None:
+    """整批共享词典查询的结果必须与逐段分析完全一致。"""
+    texts = [
+        "We shoehorned the legacy design and it will act up soon.",
+        "the ability run abandon shoehorn ASCII deepcut",
+        "They are walking fast today",
+    ]
+    batch = engine.analyze_batch(texts, "L2", {"legacy"}, release_repo)
+    for text, words in zip(texts, batch):
+        single = engine.analyze(text, "L2", {"legacy"}, release_repo)
+        assert [(w.term, w.lemma, w.short_zh) for w in words] == [
+            (w.term, w.lemma, w.short_zh) for w in single
+        ]
+
+
 # ---- API 返回：保留 short_zh / full_zh / 意象 / 例句 ---------------------
 class _StubUserRepo:
     def get_known_words(self, lang: str) -> set[str]:

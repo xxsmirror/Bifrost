@@ -75,6 +75,48 @@ class ProviderState:
         self.daily_exhausted_until = tomorrow
 
 
+@dataclass
+class OdinState:
+    """Odin（Huginn）协同端点的内存状态：独立冷却，失败即静默降级。"""
+    base_url: str = ""
+    api_key: str = ""
+    model: str = "bifrost-huginn"
+    proxy: str = ""
+    timeout_seconds: float = 4.0
+    cooldown_seconds: float = 30.0
+    configured: bool = False
+    cooldown_until: float = 0.0
+    _client: LLMClient | None = field(default=None, repr=False)
+
+    @property
+    def is_available(self) -> bool:
+        """已配置且不在冷却中。"""
+        return self.configured and time.time() >= self.cooldown_until
+
+    def mark_cooldown(self, seconds: float | None = None) -> None:
+        self.cooldown_until = time.time() + (
+            self.cooldown_seconds if seconds is None else seconds
+        )
+
+
+def _build_odin_state(odin: Any) -> OdinState:
+    """将 dict / OdinConfig 统一转为 OdinState。"""
+    if odin is None:
+        return OdinState()
+    get = odin.get if isinstance(odin, dict) else lambda key, default=None: getattr(odin, key, default)
+    enabled = bool(get("enabled", False))
+    base_url = str(get("base_url", "") or "").strip().rstrip("/")
+    return OdinState(
+        base_url=base_url,
+        api_key=str(get("api_key", "") or "").strip(),
+        model=str(get("model", "bifrost-huginn") or "bifrost-huginn"),
+        proxy=str(get("proxy", "") or "").strip(),
+        timeout_seconds=float(get("timeout_seconds", 4.0)),
+        cooldown_seconds=float(get("cooldown_seconds", 30.0)),
+        configured=enabled and bool(base_url),
+    )
+
+
 class LLMRouter:
     """多通道自动路由器。"""
 
@@ -82,8 +124,11 @@ class LLMRouter:
         self,
         providers: list[dict[str, Any]],
         llm_timeout_seconds: float = 8.0,
+        odin: Any = None,
     ) -> None:
         self._llm_timeout_seconds = llm_timeout_seconds
+        self._odin = _build_odin_state(odin)
+        self._odin_collab_enabled = False
         self._states: list[ProviderState] = []
         for p in providers:
             name = str(p.get("name", ""))
@@ -113,6 +158,89 @@ class LLMRouter:
     def active_providers(self) -> list[str]:
         """返回当前可用通道名列表。"""
         return [s.name for s in self._states if s.is_available]
+
+    # ---- Odin（Huginn）协同状态 ---------------------------------------------
+    def set_odin_collab_enabled(self, enabled: bool) -> None:
+        """运行时切换 Odin 协同开关（即时生效，无需重启）。"""
+        self._odin_collab_enabled = bool(enabled)
+
+    @property
+    def odin_collab_enabled(self) -> bool:
+        return self._odin_collab_enabled
+
+    @property
+    def odin_configured(self) -> bool:
+        return self._odin.configured
+
+    @property
+    def odin_available(self) -> bool:
+        """Odin 端点已配置且未处于失败冷却中。"""
+        return self._odin.is_available
+
+    @property
+    def mode(self) -> str:
+        """当前运行模式：odin_collab 或 standalone。"""
+        if self._odin_collab_enabled and self._odin.is_available:
+            return "odin_collab"
+        return "standalone"
+
+    async def _ensure_odin_client(self) -> LLMClient:
+        odin = self._odin
+        if odin._client is None:
+            odin._client = LLMClient(
+                base_url=odin.base_url,
+                api_key=odin.api_key,
+                model=odin.model,
+                proxy=odin.proxy,
+                timeout=odin.timeout_seconds,
+            )
+        return odin._client
+
+    async def _try_odin(
+        self,
+        lang: str,
+        segments: list[dict[str, str]],
+    ) -> list[dict[str, Any]] | None:
+        """优先尝试 Huginn；任何失败均静默降级并施加冷却，返回 None 交由本地通道池。"""
+        odin = self._odin
+        try:
+            client = await self._ensure_odin_client()
+            messages = build_messages(lang, segments)
+            await event_bus.broadcast(
+                {
+                    "type": "llm_start",
+                    "provider": "huginn",
+                    "batch_size": len(segments),
+                }
+            )
+            start = time.time()
+            raw = await client.chat_completion(messages)
+            latency_ms = int((time.time() - start) * 1000)
+            results = parse_batch_response(raw, len(segments))
+            if not results:
+                raise ValueError("parse_error")
+        except Exception as exc:
+            odin.mark_cooldown()
+            status_note = ""
+            if isinstance(exc, httpx.HTTPStatusError):
+                status_note = f"status={exc.response.status_code}"
+            logger.warning(
+                "Huginn 协同不可用（%s %s %s），静默降级至独立通道池，冷却 %.0fs",
+                type(exc).__name__,
+                status_note,
+                str(exc)[:120],
+                odin.cooldown_seconds,
+            )
+            return None
+
+        await event_bus.broadcast(
+            {
+                "type": "llm_done",
+                "provider": "huginn",
+                "latency_ms": latency_ms,
+            }
+        )
+        return results
 
     def _get_available_sorted(self) -> list[ProviderState]:
         """返回按 priority 排序的可用通道。"""
@@ -152,6 +280,12 @@ class LLMRouter:
         llm_status: "ok" | "degraded"
         results: [{"i": 编号, "g": 大意, "w": [[词, 释义, note], ...]}, ...]
         """
+        # Odin 协同优先：仅在开关打开、已配置且未冷却时尝试；失败自动降级不阻塞
+        if self._odin_collab_enabled and self._odin.is_available:
+            odin_results = await self._try_odin(lang, segments)
+            if odin_results is not None:
+                return ("huginn", "ok", odin_results)
+
         available = self._get_available_sorted()
         if not available:
             logger.warning("无可用 LLM 通道，llm_status=degraded")
@@ -260,6 +394,9 @@ class LLMRouter:
 
     async def close(self) -> None:
         """关闭所有 LLMClient。"""
+        if self._odin._client is not None:
+            await self._odin._client.close()
+            self._odin._client = None
         for state in self._states:
             if state._client is not None:
                 await state._client.close()

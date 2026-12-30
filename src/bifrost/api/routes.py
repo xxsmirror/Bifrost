@@ -67,6 +67,7 @@ class SettingsUpdate(BaseModel):
     difficulty: str | None = None
     theme: str | None = None
     gist_mode: str | None = None
+    odin_collab_enabled: bool | None = None
 
 
 def _text_hash(lang: str, text: str) -> str:
@@ -90,6 +91,8 @@ def create_router(deps: RouterDeps) -> APIRouter:
             "version": "0.1.0",
             "difficulty": deps.user_repo.get_setting("difficulty") or "L2",
             "active_providers": deps.llm_router.active_providers,
+            "mode": getattr(deps.llm_router, "mode", "standalone"),
+            "odin_available": bool(getattr(deps.llm_router, "odin_available", False)),
             "stats": {
                 "cache_hits": stats["segments_cached"],
                 "llm_calls": stats["segments_cached"],
@@ -105,12 +108,29 @@ def create_router(deps: RouterDeps) -> APIRouter:
         known = deps.user_repo.get_known_words(req.lang)
         results: list[dict[str, Any]] = []
 
-        for item in req.items:
+        # 先整批查词（整批共享 SQLite 往返），再逐段合并缓存
+        skipped_flags = [engine.is_skip(item.get("text", "")) for item in req.items]
+        active_texts = [
+            item.get("text", "")
+            for item, skipped in zip(req.items, skipped_flags)
+            if not skipped
+        ]
+        batch_fn = getattr(engine, "analyze_batch", None)
+        if callable(batch_fn):
+            active_words = batch_fn(active_texts, req.difficulty, known, deps.dict_repo)
+        else:
+            active_words = [
+                engine.analyze(text, req.difficulty, known, deps.dict_repo)
+                for text in active_texts
+            ]
+        active_iter = iter(active_words)
+
+        for item, skipped in zip(req.items, skipped_flags):
             item_id = item.get("id", "")
             text = item.get("text", "")
 
             # 预清洗跳过
-            if engine.is_skip(text):
+            if skipped:
                 results.append({"id": item_id, "skipped": True, "cache_hit": False, "gist": "", "words": []})
                 continue
 
@@ -128,7 +148,7 @@ def create_router(deps: RouterDeps) -> APIRouter:
                     "nuances": w.nuances,
                     "examples": w.examples,
                 }
-                for w in engine.analyze(text, req.difficulty, known, deps.dict_repo)
+                for w in next(active_iter)
             ]
 
             # 查缓存：命中时合并 LLM 缓存的 gist/words，但绝不跳过本地词典
@@ -286,6 +306,13 @@ def create_router(deps: RouterDeps) -> APIRouter:
         if req.gist_mode is not None:
             deps.user_repo.set_setting("gist_mode", req.gist_mode)
             updates["gist_mode"] = req.gist_mode
+        if req.odin_collab_enabled is not None:
+            value = "true" if req.odin_collab_enabled else "false"
+            deps.user_repo.set_setting("odin_collab_enabled", value)
+            setter = getattr(deps.llm_router, "set_odin_collab_enabled", None)
+            if callable(setter):
+                setter(req.odin_collab_enabled)
+            updates["odin_collab_enabled"] = value
         return {"ok": True, "settings": updates}
 
 

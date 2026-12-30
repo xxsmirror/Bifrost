@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -27,9 +28,8 @@ logger = logging.getLogger("bifrost")
 
 # src/bifrost/main.py -> 项目根目录
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-LOG_DIR = PROJECT_ROOT / "logs"
-LOG_FILE = LOG_DIR / "bifrost.log"
 DATA_DIR = PROJECT_ROOT / "data"
+PID_FILENAME = "bifrost.pid"
 
 
 def _resolve_data_dir() -> Path:
@@ -38,22 +38,51 @@ def _resolve_data_dir() -> Path:
     return Path(env_dir) if env_dir else DATA_DIR
 
 
+def _resolve_log_dir() -> Path:
+    """日志写入 data/logs/（随 BIFROST_DATA_DIR 隔离）。"""
+    return _resolve_data_dir() / "logs"
+
+
 def _setup_logging(log_level: str) -> None:
-    """配置结构化简明日志：按大小轮转写入 logs/bifrost.log，绝不在日志打印 API Key。"""
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    """配置结构化简明日志：按大小轮转写入 data/logs/bifrost.log，绝不在日志打印 API Key。"""
+    log_dir = _resolve_log_dir()
+    log_dir.mkdir(parents=True, exist_ok=True)
     logger.setLevel(log_level)
     logger.propagate = False
     if logger.handlers:  # 避免重复添加 handler
         return
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
     file_handler = RotatingFileHandler(
-        LOG_FILE, maxBytes=2_000_000, backupCount=3, encoding="utf-8"
+        log_dir / "bifrost.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8"
     )
     file_handler.setFormatter(fmt)
     logger.addHandler(file_handler)
-    console = logging.StreamHandler()
-    console.setFormatter(fmt)
-    logger.addHandler(console)
+    # pythonw.exe 无控制台时 sys.stderr 为 None，仅在有流时挂载控制台输出
+    if sys.stderr is not None:
+        console = logging.StreamHandler()
+        console.setFormatter(fmt)
+        logger.addHandler(console)
+
+
+def _write_pid_file() -> Path | None:
+    """后台常驻时写入 data/bifrost.pid，供静默停止脚本精准结束进程。"""
+    pid_path = _resolve_data_dir() / PID_FILENAME
+    try:
+        pid_path.write_text(str(os.getpid()), encoding="utf-8")
+        return pid_path
+    except OSError as exc:
+        logger.warning("写入 PID 文件失败: %s", exc)
+        return None
+
+
+def _remove_pid_file(pid_path: Path | None) -> None:
+    if pid_path is None:
+        return
+    try:
+        if pid_path.exists() and pid_path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+            pid_path.unlink()
+    except OSError:
+        pass
 
 
 @asynccontextmanager
@@ -68,6 +97,7 @@ async def lifespan(app: FastAPI):
         cfg.source_path,
     )
     deps: RouterDeps = app.state.deps
+    pid_path = _write_pid_file()
     if deps.dict_repo is not None:
         logger.info(
             "离线词典已加载: %s (schema=%s, entries=%d)",
@@ -77,9 +107,16 @@ async def lifespan(app: FastAPI):
         )
     else:
         logger.warning("离线词典未加载，本地词典标注将为空")
+    if deps.llm_router.odin_configured:
+        logger.info(
+            "Odin 协同已配置（model=%s），当前模式=%s",
+            deps.llm_router._odin.model,
+            deps.llm_router.mode,
+        )
     yield
     # 关闭 LLM 客户端连接
     await deps.llm_router.close()
+    _remove_pid_file(pid_path)
     logger.info("Bifrost 关闭")
 
 
@@ -127,6 +164,10 @@ def create_app() -> FastAPI:
     llm_router = LLMRouter(
         cfg.providers,
         llm_timeout_seconds=float(cfg.batching.get("llm_timeout_seconds", 8.0)),
+        odin=cfg.odin,
+    )
+    llm_router.set_odin_collab_enabled(
+        (user_repo.get_setting("odin_collab_enabled") or "false").lower() == "true"
     )
 
     deps = RouterDeps(user_repo, cache_repo, dict_repo, llm_router)

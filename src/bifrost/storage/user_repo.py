@@ -15,6 +15,7 @@ DEFAULT_SETTINGS = {
     "difficulty": "L2",
     "theme": "auto",
     "gist_mode": "subtle",
+    "odin_collab_enabled": "false",
 }
 
 
