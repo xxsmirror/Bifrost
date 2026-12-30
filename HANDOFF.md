@@ -42,7 +42,8 @@
    - `en.py` 按 `entries.level` 直接分级（L0 标 L0–L3 跳过停用词、L1 标 L1–L3、L2 标 L2–L3、L3 只标 L3），`lemmas` 表优先词形还原，短语动词（`entry_type='phrase'`）按需 n-gram 匹配；已掌握词全局跳过。
    - `WordInfo` / API 返回补充 `full_zh`、`core_image`、`nuances`、`examples`，前端悬浮卡展示并区分“词典 / 重点词 / 黑话”徽章。
 3. 前端细节修复：行内微注释与大意思固定正体、微注释左边距 3px；仅带 `note` 的 LLM 词显示“黑话”并触发 SR 流光；同一屏段落合并 `/api/analyze/llm` 批次并跳过纯超链接段落；prompt 大意要求放宽为 1-2 句完整概括。
-4. 测试：`pytest -v` 全部通过（92 passed），新增 `tests/test_dictionary_release.py` 覆盖新词库表结构；`BIFROST_DATA_DIR` 支持测试目录隔离。
+4. 测试：`pytest -v` 全部通过（93 passed），新增 `tests/test_dictionary_release.py` 覆盖新词库表结构；`BIFROST_DATA_DIR` 支持测试目录隔离。
+5. 后续体验修复：`/api/analyze/local` 命中缓存后仍按最新 `difficulty` 合并本地词典结果（LLM 词优先）；Popup 切换难度即时发消息前端无损重渲染并保留大意；悬浮卡升级四档金属位阶与更宽排版，内部独立滚动避免扫光层撑出异常滚动条。
 
 ## 下一步任务（Slice 4：Windows 无感常驻与收尾打磨）
 - **范围**：`scripts/start_bifrost.bat`、`scripts/stop_bifrost.bat`、`scripts/toggle_autostart.bat`（基于 `pythonw.exe` 无黑框运行）、内存与空载 CPU 压测、文档收尾。

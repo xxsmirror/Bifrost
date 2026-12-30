@@ -189,9 +189,11 @@
 
   async function onDifficulty(value) {
     markSegment('difficulty', value);
-    const ok = await patchSettings({ difficulty: value });
-    if (ok) {
+    const res = await api('PATCH', '/api/settings', { difficulty: value });
+    if (res.ok && res.data && res.data.ok) {
       currentDifficulty = value;
+      // 立刻通知当前页面按新难度无损重渲染（本地词典 + 缓存合并）
+      await notifyContent({ type: 'BIFROST_DIFFICULTY_CHANGED', difficulty: value });
       return;
     }
     markSegment('difficulty', currentDifficulty);

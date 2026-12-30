@@ -15,6 +15,7 @@ class WordInfo:
     short_zh: str      # 2-6 字贴合语境中文义（行内微注释）
     note: str = ""     # 黑话/隐喻补充说明（15 字内，LLM 词专用）
     source: str = "dict"  # dict | slang | cache
+    level: str = ""    # L0-L3（词典词条难度位阶，LLM 词为空）
     full_zh: str = ""  # 完整简要释义（悬浮闪卡）
     core_image: str = ""  # 意象/核心画面（悬浮闪卡）
     nuances: str = ""  # 用法/易混辨析

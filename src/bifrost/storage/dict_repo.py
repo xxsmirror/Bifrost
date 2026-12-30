@@ -44,6 +44,13 @@ class DictRepo:
         self.conn.row_factory = sqlite3.Row
         self.schema = self._detect_schema()
         self.has_lemmas = self._has_table("lemmas")
+        self.entry_count = self._count_entries()
+
+    def _count_entries(self) -> int:
+        """统计词条总数（只做 COUNT，不把全表加载进内存）。"""
+        table = "entries" if self.schema == "release" else "dict_en"
+        row = self.conn.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()
+        return int(row[0]) if row else 0
 
     def _has_table(self, name: str) -> bool:
         row = self.conn.execute(

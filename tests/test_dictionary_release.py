@@ -14,7 +14,9 @@ from fastapi.testclient import TestClient
 
 from bifrost.api.routes import RouterDeps, create_router
 from bifrost.lang.en import EnEngine
+from bifrost.storage.cache_repo import CacheRepo
 from bifrost.storage.dict_repo import DictRepo
+from bifrost.storage.user_repo import UserRepo
 
 
 def _note(
@@ -214,6 +216,7 @@ def test_lemmas_table_preferred_and_card_fields(release_repo: DictRepo) -> None:
     by_lemma = {r.lemma: r for r in results}
     assert "shoehorn" in by_lemma
     assert by_lemma["shoehorn"].term == "shoehorned"
+    assert by_lemma["shoehorn"].level == "L2"
     assert by_lemma["shoehorn"].short_zh == "硬塞进"
     assert by_lemma["shoehorn"].full_zh == "硬塞进；勉强纳入"
     assert by_lemma["shoehorn"].core_image
@@ -291,7 +294,90 @@ def test_local_api_serializes_flashcard_fields(release_repo: DictRepo) -> None:
     }
     assert "shoehorn" in words
     assert words["shoehorn"]["short_zh"] == "硬塞进"
+    assert words["shoehorn"]["level"] == "L2"
     assert words["shoehorn"]["full_zh"] == "硬塞进；勉强纳入"
     assert words["shoehorn"]["core_image"]
     assert words["shoehorn"]["examples"][0]["en"].startswith("We shoehorned")
     assert "act up" in words
+
+
+class _CountingLLMRouter:
+    """统计 LLM 调用次数的离线假路由器。"""
+
+    active_providers: list[str] = ["stub"]
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def analyze(self, lang, segments):
+        self.calls += 1
+        return (
+            "stub",
+            "ok",
+            [{"i": 1, "g": "缓存里的大意", "w": [["shoehorn", "硬塞进", "语境黑话说明"]]}],
+        )
+
+    async def close(self) -> None:
+        pass
+
+
+def test_cache_hit_still_applies_difficulty_and_skips_llm(
+    release_repo: DictRepo, tmp_path: Path
+) -> None:
+    """命中 cache.db 后，L0 与 L3 的本地词典结果不同，且都不会再触发 LLM。"""
+    user_repo = UserRepo(tmp_path / "user.db")
+    cache_repo = CacheRepo(tmp_path / "cache.db")
+    router = _CountingLLMRouter()
+    deps = RouterDeps(
+        user_repo=user_repo,
+        cache_repo=cache_repo,
+        dict_repo=release_repo,
+        llm_router=router,  # type: ignore[arg-type]
+    )
+    app = FastAPI()
+    app.include_router(create_router(deps))
+    client = TestClient(app)
+
+    text = "We ability run legacy shoehorn act up ASCII soon."
+    # 先走一次 LLM 阶段写入 segment_cache
+    write_resp = client.post(
+        "/api/analyze/llm",
+        json={"lang": "en", "items": [{"id": "1", "text": text}]},
+    )
+    assert write_resp.json()["llm_status"] == "ok"
+    assert router.calls == 1
+
+    # 后续两次 local 请求命中缓存，均不可再触发 LLM
+    l0_resp = client.post(
+        "/api/analyze/local",
+        json={"lang": "en", "difficulty": "L0", "items": [{"id": "p1", "text": text}]},
+    )
+    l3_resp = client.post(
+        "/api/analyze/local",
+        json={"lang": "en", "difficulty": "L3", "items": [{"id": "p1", "text": text}]},
+    )
+    l0 = l0_resp.json()["results"][0]
+    l3 = l3_resp.json()["results"][0]
+
+    assert l0["cache_hit"] is True and l3["cache_hit"] is True
+    assert l0["gist"] == "缓存里的大意"
+    assert l3["gist"] == "缓存里的大意"
+    assert router.calls == 1  # 没有新的 LLM 调用
+
+    l0_dict = [w for w in l0["words"] if isinstance(w, dict) and w.get("source") == "dict"]
+    l3_dict = [w for w in l3["words"] if isinstance(w, dict) and w.get("source") == "dict"]
+    assert len(l0_dict) > len(l3_dict)
+    assert len(l3_dict) == 1  # 仅 ASCII（L3）
+    assert l3_dict[0]["lemma"] == "ascii"
+
+    # 同一词条优先保留 LLM 的语境释义与 note，不重复出现本地词典版
+    shoehorn_entries = [
+        w for w in l0["words"]
+        if (isinstance(w, list) and w and w[0] == "shoehorn")
+        or (isinstance(w, dict) and w.get("lemma") == "shoehorn")
+    ]
+    assert len(shoehorn_entries) == 1
+    assert shoehorn_entries[0] == ["shoehorn", "硬塞进", "语境黑话说明"]
+
+    cache_repo.close()
+    user_repo.close()

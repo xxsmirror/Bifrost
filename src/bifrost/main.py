@@ -67,9 +67,18 @@ async def lifespan(app: FastAPI):
         cfg.server.port,
         cfg.source_path,
     )
+    deps: RouterDeps = app.state.deps
+    if deps.dict_repo is not None:
+        logger.info(
+            "离线词典已加载: %s (schema=%s, entries=%d)",
+            deps.dict_repo.path,
+            deps.dict_repo.schema,
+            deps.dict_repo.entry_count,
+        )
+    else:
+        logger.warning("离线词典未加载，本地词典标注将为空")
     yield
     # 关闭 LLM 客户端连接
-    deps: RouterDeps = app.state.deps
     await deps.llm_router.close()
     logger.info("Bifrost 关闭")
 
@@ -107,7 +116,6 @@ def create_app() -> FastAPI:
             continue
         try:
             dict_repo = DictRepo(dict_path)
-            logger.info("离线词典已加载: %s (schema=%s)", dict_name, dict_repo.schema)
             break
         except (ValueError, sqlite3.Error, OSError) as exc:
             logger.warning("离线词典 %s 打开失败: %s", dict_name, exc)

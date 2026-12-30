@@ -258,6 +258,7 @@ class EnEngine(BaseLangEngine):
             short_zh=entry.get("short_zh", ""),
             note="",
             source="dict",
+            level=entry.get("level", "") or "",
             full_zh=entry.get("full_zh", ""),
             core_image=entry.get("core_image", ""),
             nuances=entry.get("nuances", ""),

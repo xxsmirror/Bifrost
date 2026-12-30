@@ -114,40 +114,57 @@ def create_router(deps: RouterDeps) -> APIRouter:
                 results.append({"id": item_id, "skipped": True, "cache_hit": False, "gist": "", "words": []})
                 continue
 
-            # 查缓存
+            # 无论是否命中缓存，都按最新 difficulty 执行本地词典查词
+            local_words = [
+                {
+                    "term": w.term,
+                    "lemma": w.lemma,
+                    "short_zh": w.short_zh,
+                    "note": w.note,
+                    "source": w.source,
+                    "level": w.level,
+                    "full_zh": w.full_zh,
+                    "core_image": w.core_image,
+                    "nuances": w.nuances,
+                    "examples": w.examples,
+                }
+                for w in engine.analyze(text, req.difficulty, known, deps.dict_repo)
+            ]
+
+            # 查缓存：命中时合并 LLM 缓存的 gist/words，但绝不跳过本地词典
             thash = _text_hash(req.lang, text)
             cached = deps.cache_repo.get_segment(thash, req.lang)
             if cached is not None:
+                cached_words = list(cached.get("words") or [])
+                llm_keys: set[str] = set()
+                for cw in cached_words:
+                    if isinstance(cw, (list, tuple)) and cw:
+                        llm_keys.add(str(cw[0]).strip().lower())
+                    elif isinstance(cw, dict):
+                        for key in ("term", "lemma"):
+                            value = cw.get(key)
+                            if value:
+                                llm_keys.add(str(value).strip().lower())
+                merged_words = list(cached_words)
+                for lw in local_words:
+                    if lw["lemma"].lower() in llm_keys or lw["term"].lower() in llm_keys:
+                        continue  # 同一词条优先保留 LLM 的语境释义/黑话说明
+                    merged_words.append(lw)
                 results.append({
                     "id": item_id,
                     "skipped": False,
                     "cache_hit": True,
                     "gist": cached["gist"],
-                    "words": cached["words"],
+                    "words": merged_words,
                 })
                 continue
 
-            # 本地词典爆破
-            words = engine.analyze(text, req.difficulty, known, deps.dict_repo)
             results.append({
                 "id": item_id,
                 "skipped": False,
                 "cache_hit": False,
                 "gist": "",
-                "words": [
-                    {
-                        "term": w.term,
-                        "lemma": w.lemma,
-                        "short_zh": w.short_zh,
-                        "note": w.note,
-                        "source": w.source,
-                        "full_zh": w.full_zh,
-                        "core_image": w.core_image,
-                        "nuances": w.nuances,
-                        "examples": w.examples,
-                    }
-                    for w in words
-                ],
+                "words": local_words,
             })
 
         return {"results": results}
