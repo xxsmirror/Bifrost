@@ -1,9 +1,9 @@
 # HANDOFF.md — Bifrost 项目交接与进度追踪
 
 ## 当前状态
-- **阶段**：**Slice 4（Odin 协同模式 + Windows 静默后台启停 + 轻量性能验证）已完成开发与自动化验证，待人工验收后执行最终 `git commit` / `v0.1.0` 封板标签**。
+- **阶段**：**Slice 4 已完成人工验收并封板**（Odin 协同模式 + Windows 静默后台启停 + 轻量性能验证），已提交并打 `v0.1.0` 标签。
 - **运行环境**：Conda 环境 `bifrost`（Python 3.11，本机位于 `E:\PythonEnvironment\conda\envs\bifrost`），Windows（PowerShell）。
-- **仓库状态**：Slice 0–3 代码已提交；Slice 4 变更位于工作区待验收提交。
+- **仓库状态**：Slice 0–4 全部提交，工作区干净；`v0.1.0` 封板。
 
 ## Slice 0 验收记录（已通过）
 1. `pip install -e ".[dev]"` 成功，仅安装 fastapi/uvicorn/httpx/pyyaml + pytest/pytest-asyncio，无重型无关依赖。
@@ -45,7 +45,7 @@
 4. 测试：`pytest -v` 全部通过（93 passed），新增 `tests/test_dictionary_release.py` 覆盖新词库表结构；`BIFROST_DATA_DIR` 支持测试目录隔离。
 5. 后续体验修复：`/api/analyze/local` 命中缓存后仍按最新 `difficulty` 合并本地词典结果（LLM 词优先）；Popup 切换难度即时发消息前端无损重渲染并保留大意；悬浮卡升级四档金属位阶与更宽排版，内部独立滚动避免扫光层撑出异常滚动条。
 
-## Slice 4 实施记录（待人工验收）
+## Slice 4 验收记录（已通过）
 1. **Odin（Huginn）协同开关**：
    - `config/providers.example.yaml` 新增可选 `odin` 块（`enabled`/`base_url`/`api_key`/`model`/`proxy`/`timeout_seconds`/`cooldown_seconds`）；`config.py` 解析为 `OdinConfig`，并兼容 `huginn` 别名。
    - `user.db.settings` 新增默认 `odin_collab_enabled=false`；`GET/PATCH /api/settings` 支持布尔运行时切换并即时下发到 `LLMRouter`，无需重启。
@@ -67,8 +67,7 @@
    - 新增 `README.md`，补充后台启停、开机自启、Odin 协同配置与基准脚本说明。
 
 ## 下一步任务
-- 人工验收 Slice 4（`pytest -v`、脚本启停/开机自启、Popup Odin 开关与模式显示、`bench_local.py`）。
-- 验收通过后执行最终 `git commit` 并打 `v0.1.0` 封板标签。
+- v0.1.0 已封板并提交；后续新需求请另起切片规划，保持“确定性优先、AI 兜底”与测试离线隔离纪律。
 
 ## 已知注意事项与防踩坑记录
 - Windows PowerShell 不支持 `&&` 连接多条命令，所有运行指令需分多行给出。
