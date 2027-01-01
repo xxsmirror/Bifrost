@@ -49,6 +49,7 @@
   let localTimer = null;
   let llmTimer = null;
   let dwellTimer = null;
+  let generation = 0; // 代次计数：stop/start/reanalyze 自增，用于丢弃过期异步响应
   let localQueue = [];
   let llmQueue = [];
   let observed = new WeakSet();
@@ -97,6 +98,16 @@
   function isHostEnabled(host, domains) {
     const h = String(host || '').toLowerCase();
     return domains.some((d) => h === d || h.endsWith('.' + d));
+  }
+
+  /** source_url 脱敏：剥除 query 与 fragment，仅保留 scheme://host/path（防 Token/搜索词入库）。 */
+  function sanitizeSourceUrl(raw) {
+    try {
+      const u = new URL(raw);
+      return u.origin + u.pathname;
+    } catch (_err) {
+      return String(raw || '').split('#')[0].split('?')[0];
+    }
   }
 
   function detectLang() {
@@ -671,12 +682,13 @@
       localTimer = setTimeout(flushLocal, FLUSH_MS);
     }
     const items = batch.map((it, i) => ({ id: String(i + 1), text: it.text }));
+    const gen = generation;
     const res = await api('POST', '/api/analyze/local', {
       lang: state.lang,
       difficulty: state.difficulty,
       items,
     });
-    if (!state.running) {
+    if (!state.running || gen !== generation) {
       return;
     }
     const results = res.ok && res.data && Array.isArray(res.data.results) ? res.data.results : null;
@@ -751,8 +763,9 @@
     }
     // 后端按批次顺序从 1 开始编号，id 必须与发送顺序一一对应
     const items = valid.map((it, i) => ({ id: String(i + 1), text: it.text }));
+    const gen = generation;
     const res = await api('POST', '/api/analyze/llm', { lang: state.lang, items });
-    if (!state.running) {
+    if (!state.running || gen !== generation) {
       return;
     }
     const data = res.ok && res.data ? res.data : null;
@@ -819,6 +832,7 @@
     if (state.running) {
       return;
     }
+    generation += 1;
     state.running = true;
     applyGistMode();
     io = new IntersectionObserver(onIntersect, { threshold: 0.1 });
@@ -828,6 +842,7 @@
   }
 
   function stop() {
+    generation += 1;
     state.running = false;
     if (io) {
       io.disconnect();
@@ -861,6 +876,7 @@
 
   /** 切换难度：保留已有大意，撤销词标注后立即对当前视口段落重新本地查词。 */
   function reanalyzePreserveGist() {
+    generation += 1;
     stop();
     restoreMarksKeepGist();
     document.querySelectorAll('[data-bifrost-state]').forEach((el) => {
@@ -1478,6 +1494,7 @@
     const res = await api('POST', '/api/bookmarks', {
       lang: state.lang,
       term: word.term,
+      lemma: word.lemma || '',
       meaning: word.shortZh || '',
       note: word.note || '',
       context,
@@ -1486,7 +1503,7 @@
       sentence,
       gist_zh: getParagraphGist(paragraph),
       page_title: document.title || '',
-      source_url: window.location.href,
+      source_url: sanitizeSourceUrl(window.location.href),
       source: word.source || '',
     });
     if (res.ok && res.data && res.data.ok) {
@@ -1527,7 +1544,7 @@
       sentence,
       gist_zh: gistZh,
       page_title: document.title || '',
-      source_url: window.location.href,
+      source_url: sanitizeSourceUrl(window.location.href),
       source: 'sentence',
     });
     delete btn.dataset.busy;

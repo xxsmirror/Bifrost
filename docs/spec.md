@@ -1,7 +1,7 @@
 # Bifrost 核心技术规约（v0.1.0）
 
 ## 1. 服务基础参数
-- 默认监听地址：`http://127.0.0.1:18420`（严禁绑定 `0.0.0.0`）
+- 默认监听地址：`http://127.0.0.1:18420`（默认强制仅允许回环地址 `127.0.0.1` / `localhost` / `::1`；仅当环境变量 `BIFROST_ALLOW_NON_LOOPBACK=1` 显式开启时才允许绑定 `0.0.0.0` 或局域网 IP）
 - WebSocket 端点：`ws://127.0.0.1:18420/ws/events`
 - 配置文件路径：`config/providers.yaml`（仓库只提交 `config/providers.example.yaml`）
 - 数据目录：`data/`（`user.db`、`cache.db`、`ecdict.db`）
@@ -77,29 +77,36 @@
 
     -- 收藏夹（好词、黑话或整句，供未来桌宠抽查复习）
     CREATE TABLE IF NOT EXISTS bookmarks (
-        id          INTEGER PRIMARY KEY AUTOINCREMENT,
-        lang        TEXT NOT NULL,
-        term        TEXT NOT NULL,          -- 收藏的词或短语
-        meaning     TEXT NOT NULL,          -- 贴合语境的简短释义
-        note        TEXT DEFAULT '',        -- 黑话/隐喻补充说明
-        context     TEXT DEFAULT '',        -- 原文例句
-        source_host TEXT DEFAULT '',        -- 仅存域名如 'news.ycombinator.com'，不存敏感完整路径
-        review_cnt  INTEGER DEFAULT 0,      -- 复习次数
-        last_review INTEGER DEFAULT 0,
-        created_at  INTEGER NOT NULL,
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        lang         TEXT NOT NULL,
+        term         TEXT NOT NULL,          -- 收藏的词、短语或整句
+        lemma        TEXT NOT NULL DEFAULT '', -- 词元（sentence 收藏固定为空串）
+        meaning      TEXT NOT NULL DEFAULT '', -- 贴合语境的简短释义
+        capture_type TEXT NOT NULL DEFAULT 'word', -- 'word' | 'sentence'
+        sentence     TEXT NOT NULL DEFAULT '', -- 从原文切出的完整原句
+        context      TEXT NOT NULL DEFAULT '', -- 所在段落或前后句上下文
+        gist_zh      TEXT NOT NULL DEFAULT '', -- 段落大意
+        page_title   TEXT NOT NULL DEFAULT '',
+        source_url   TEXT NOT NULL DEFAULT '', -- 仅存脱敏后的 scheme://host/path（严禁 query/fragment）
+        note         TEXT NOT NULL DEFAULT '', -- 黑话/隐喻补充说明
+        source       TEXT NOT NULL DEFAULT '', -- 'dict' | 'llm' | 'sentence'
+        source_host  TEXT NOT NULL DEFAULT '', -- 仅存域名如 'news.ycombinator.com'
+        review_cnt   INTEGER NOT NULL DEFAULT 0, -- 复习次数
+        last_review  INTEGER NOT NULL DEFAULT 0,
+        created_at   INTEGER NOT NULL,       -- Unix 毫秒时间戳（增量导出游标统一毫秒精度）
         UNIQUE (lang, term, context)
     );
 
     -- 用户偏好设置（键值对）
     CREATE TABLE IF NOT EXISTS settings (
-        key         TEXT PRIMARY KEY,       -- 如 'difficulty', 'theme', 'inline_mode'
+        key         TEXT PRIMARY KEY,       -- 如 'difficulty', 'gist_mode', 'odin_collab_enabled'
         value       TEXT NOT NULL
     );
 
 默认 `settings` 初始值：
 - `difficulty`: `"L2"`（可选 `L0` / `L1` / `L2` / `L3`）
-- `theme`: `"auto"`（可选 `auto` / `light` / `dark`）
 - `gist_mode`: `"subtle"`（可选 `show` / `subtle` / `alt_hold` / `hide`）
+- `odin_collab_enabled`: `"false"`
 
 ### 3.2 `data/cache.db`（可再生缓存库）
 
@@ -112,17 +119,6 @@
         provider    TEXT NOT NULL,          -- 命中的通道名
         created_at  INTEGER NOT NULL,
         PRIMARY KEY (text_hash, lang)
-    );
-
-    -- 模型沉淀的黑话 / 社区高频生词缓存（越用越省 Token）
-    CREATE TABLE IF NOT EXISTS slang_cache (
-        lang        TEXT NOT NULL,
-        term        TEXT NOT NULL,          -- 小写词条，如 'footgun'
-        short_zh    TEXT NOT NULL,          -- 2-6 字简义
-        note        TEXT DEFAULT '',        -- 15 字内解释
-        hit_count   INTEGER DEFAULT 1,
-        updated_at  INTEGER NOT NULL,
-        PRIMARY KEY (lang, term)
     );
 
 ### 3.3 `data/ecdict.db`（只读精简离线英语词典）
@@ -170,7 +166,6 @@
 每个启用的 Provider 在内存中维护轻量状态对象：
 - `semaphore`: `asyncio.Semaphore(max_concurrency)`
 - `cooldown_until`: `float`（Unix 时间戳，大于当前时间则处于冷却中）
-- `daily_exhausted_until`: `float`（遇到明确日配额耗尽报错时休眠至次日重置）
 - `in_flight`: `int`（当前正在执行的请求数）
 
 ### 调度与溢流规则（核心防卡顿）
@@ -222,7 +217,7 @@
 
 1. **`GET /api/health`**
    - 用途：插件图标绿点/红点状态检测、桌宠心跳、查看今日省流统计与当前活跃通道。
-   - 返回：`{"status": "ok", "version": "0.1.0", "difficulty": "L2", "active_providers": ["zhipu_glm_flash", "groq_fast"], "stats": {"cache_hits": 42, "llm_calls": 6}}`
+   - 返回：`{"status": "ok", "version": "0.1.0", "difficulty": "L2", "active_providers": ["zhipu_glm_flash", "groq_fast"], "stats": {"cache_hits": 42, "llm_calls": 6}}`（`stats` 为进程期真实计数器，`version` 取自 `bifrost.__version__`）
 
 2. **`POST /api/analyze/local`**（阶段一：毫秒级离线爆破）
    - 请求：`{"lang": "en", "difficulty": "L2", "items": [{"id": "p1", "text": "..."}]}`
@@ -230,8 +225,8 @@
    - 说明：若该段落已命中 `cache.db`，直接在阶段一返回完整 `gist` + `words` 并置 `cache_hit: true`，前端无需再发起阶段二请求。
 
 3. **`POST /api/analyze/llm`**（阶段二：异步微批补全黑话与大意）
-   - 请求：`{"lang": "en", "items": [{"id": "p1", "text": "..."}]}`（仅包含阶段一未命中缓存且未跳过的段落）
-   - 返回：`{"provider": "zhipu_glm_flash", "llm_status": "ok", "results": [{"id": "p1", "gist": "...", "words": [...]}]}`
+   - 请求：`{"lang": "en", "items": [{"id": "p1", "text": "..."}]}`（`id`/`text` 必填非空字符串；仅包含阶段一未命中缓存且未跳过的段落；单批数量受 `batching.max_items_per_batch` 防呆限制）
+   - 返回：`{"provider": "zhipu_glm_flash", "llm_status": "ok", "results": [{"id": "p1", "gist": "...", "words": [...]}]}`（结果按位置对齐，兼容模型输出字符串 `i` 与 0/1 起始偏移；返回前统一过滤 `user.db.known_words` 已掌握词）
 
 4. **`POST /api/words/known`** / **`DELETE /api/words/known`**
    - 用途：标记/撤销“✓ 认识了”。
@@ -239,14 +234,19 @@
 
 5. **`POST /api/bookmarks`** / **`GET /api/bookmarks`** / **`GET /api/bookmarks/random`**
    - 用途：星标收藏好词好句；`/random` 专门供未来桌宠“摸鱼抽查复习”调用。
+   - `source_url` 前后端统一脱敏为 `scheme://host/path`（剥除 `?query` 与 `#fragment`），`lemma` 持久化入库。
 
 6. **`GET /api/settings`** / **`PATCH /api/settings`**
-   - 用途：读取或全局切换难度（`L0`–`L3`）、主题模式、大意显隐方式。
+   - 用途：读取或全局切换难度（`L0`–`L3`）、大意显隐方式（`gist_mode`）、Odin 协同开关。
 
 7. **`GET /api/user/export`** / **`POST /api/user/import`**
-   - 用途：导出/导入 `user.db` 的纯 JSON 备份（**严禁包含 API Key**）。导入执行 `INSERT OR IGNORE` 智能合并，返回新增条数统计。
+   - 用途：导出/导入 `user.db` 的纯 JSON 备份（**严禁包含 API Key**）。导入先校验字段类型（非法返回 400），在显式事务中执行 `INSERT OR IGNORE` 智能合并，异常自动回滚。
+
+8. **`GET /api/corpus/export`**
+   - 通用语料导出（schema_version `1.0`），`?since=` 增量游标统一毫秒精度并使用严格 `>` 比较，`lemma` 使用持久化真实值；`exported_at` 为 UTC ISO-8601 毫秒时间戳。
 
 ### 7.2 WebSocket 事件总线（`/ws/events`，供桌宠等外部端订阅）
+握手阶段校验 `Origin`：放行无 `Origin` 与 `chrome-extension://`、`edge-extension://` 来源，拒绝普通 `http://` / `https://` 网页来源（403 关闭）。广播对每个订阅者单次发送设置 2 秒超时，超时或异常即剔除死连接，绝不阻塞主流程。
 服务端主动推送轻量 JSON 消息：
 - `{"type": "llm_start", "provider": "zhipu_glm_flash", "batch_size": 8}`
 - `{"type": "llm_done", "provider": "zhipu_glm_flash", "latency_ms": 1120}`

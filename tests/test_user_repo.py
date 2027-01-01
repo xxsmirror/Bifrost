@@ -22,8 +22,8 @@ def test_get_known_words(user_repo: UserRepo) -> None:
 def test_default_settings(user_repo: UserRepo) -> None:
     settings = user_repo.get_all_settings()
     assert settings["difficulty"] == "L2"
-    assert settings["theme"] == "auto"
     assert settings["gist_mode"] == "subtle"
+    assert "theme" not in settings
 
 
 def test_set_setting(user_repo: UserRepo) -> None:

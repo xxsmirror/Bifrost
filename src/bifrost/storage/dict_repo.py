@@ -12,6 +12,7 @@ import json
 import sqlite3
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 # 单次 SQL IN 的参数分片大小，避免触及 SQLite 变量上限
 _CHUNK_SIZE = 400
@@ -39,8 +40,11 @@ class DictRepo:
         self.path = Path(path)
         if not self.path.exists():
             raise FileNotFoundError(f"dict db not found: {self.path}")
-        # 只读打开，避免误写
-        self.conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False)
+        # 只读打开，避免误写；路径转义防止 Windows 空格 / # / ? 导致 URI 打开失败
+        quoted_path = quote(self.path.as_posix(), safe="/:")
+        self.conn = sqlite3.connect(
+            f"file:{quoted_path}?mode=ro", uri=True, check_same_thread=False
+        )
         self.conn.row_factory = sqlite3.Row
         self.schema = self._detect_schema()
         self.has_lemmas = self._has_table("lemmas")

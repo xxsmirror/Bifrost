@@ -113,23 +113,82 @@ def extract_json_array(text: str) -> list[dict[str, Any]] | None:
     return None
 
 
+def normalize_index(value: Any) -> int | None:
+    """将模型输出的 i 字段安全归一化为 int（兼容字符串 "1" 与整数）。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        try:
+            return int(raw)
+        except ValueError:
+            return None
+    return None
+
+
+def _clean_words(raw: Any) -> list[list[str]]:
+    """校验并清洗 w 字段：仅保留 [原文词/短语, 中文义, 可选说明] 字符串三元组。"""
+    if not isinstance(raw, list):
+        return []
+    cleaned: list[list[str]] = []
+    for entry in raw:
+        if isinstance(entry, (list, tuple)):
+            if len(entry) < 2:
+                continue
+            term, short_zh = entry[0], entry[1]
+            if not isinstance(term, str) or not isinstance(short_zh, str):
+                continue
+            if not term.strip() or not short_zh.strip():
+                continue
+            note = entry[2] if len(entry) > 2 else ""
+            if not isinstance(note, str):
+                note = ""
+            cleaned.append([term.strip(), short_zh.strip(), note.strip()])
+        elif isinstance(entry, dict):
+            term = entry.get("term")
+            short_zh = entry.get("short_zh")
+            if not isinstance(term, str) or not isinstance(short_zh, str):
+                continue
+            if not term.strip() or not short_zh.strip():
+                continue
+            note = entry.get("note", "")
+            if not isinstance(note, str):
+                note = ""
+            cleaned.append([term.strip(), short_zh.strip(), note.strip()])
+    return cleaned
+
+
 def parse_batch_response(
     text: str, expected_count: int
 ) -> list[dict[str, Any]]:
     """解析批次响应，返回有效条目列表。
 
     单条解析失败不影响其他条目；返回空列表表示完全失败。
+    每项输出统一为 {"i": int, "g": str, "w": list[list[str]]}。
     """
     items = extract_json_array(text)
     if items is None:
         return []
 
-    # 过滤无效条目
     valid: list[dict[str, Any]] = []
     for item in items:
         if not isinstance(item, dict):
             continue
-        if "i" not in item:
+        idx = normalize_index(item.get("i"))
+        if idx is None:
             continue
-        valid.append(item)
+        gist = item.get("g", "")
+        if not isinstance(gist, str):
+            gist = ""
+        valid.append({
+            "i": idx,
+            "g": gist,
+            "w": _clean_words(item.get("w")),
+        })
     return valid

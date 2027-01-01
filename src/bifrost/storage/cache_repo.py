@@ -1,4 +1,4 @@
-"""cache.db 仓储：段落级 LLM 分析缓存 + 模型沉淀的黑话缓存。
+"""cache.db 仓储：段落级 LLM 分析缓存。
 
 可再生缓存库：删除后不影响用户资产，可自动重建。
 所有业务表包含 lang 字段以支持多语言。
@@ -40,19 +40,6 @@ class CacheRepo:
             )
             """
         )
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS slang_cache (
-                lang        TEXT NOT NULL,
-                term        TEXT NOT NULL,
-                short_zh    TEXT NOT NULL,
-                note        TEXT DEFAULT '',
-                hit_count   INTEGER DEFAULT 1,
-                updated_at  INTEGER NOT NULL,
-                PRIMARY KEY (lang, term)
-            )
-            """
-        )
         self.conn.commit()
 
     # ---- 段落缓存 ----------------------------------------------------------
@@ -91,45 +78,10 @@ class CacheRepo:
         )
         self.conn.commit()
 
-    # ---- 黑话缓存 ----------------------------------------------------------
-    def get_slang(self, lang: str, term: str) -> dict[str, Any] | None:
-        row = self.conn.execute(
-            "SELECT short_zh, note FROM slang_cache WHERE lang=? AND term=?",
-            (lang, term.lower()),
-        ).fetchone()
-        if row is None:
-            return None
-        return {"short_zh": row["short_zh"], "note": row["note"]}
-
-    def set_slang(self, lang: str, term: str, short_zh: str, note: str = "") -> None:
-        term = term.lower()
-        now = int(time.time())
-        self.conn.execute(
-            """
-            INSERT INTO slang_cache (lang, term, short_zh, note, hit_count, updated_at)
-            VALUES (?, ?, ?, ?, 1, ?)
-            ON CONFLICT(lang, term) DO UPDATE SET
-                short_zh=excluded.short_zh,
-                note=excluded.note,
-                hit_count=hit_count+1,
-                updated_at=excluded.updated_at
-            """,
-            (lang, term, short_zh, note, now),
-        )
-        self.conn.commit()
-
-    def increment_slang_hit(self, lang: str, term: str) -> None:
-        self.conn.execute(
-            "UPDATE slang_cache SET hit_count=hit_count+1 WHERE lang=? AND term=?",
-            (lang, term.lower()),
-        )
-        self.conn.commit()
-
     # ---- 统计 --------------------------------------------------------------
     def stats(self) -> dict[str, int]:
         seg_count = self.conn.execute("SELECT COUNT(*) AS c FROM segment_cache").fetchone()["c"]
-        slang_count = self.conn.execute("SELECT COUNT(*) AS c FROM slang_cache").fetchone()["c"]
-        return {"segments_cached": seg_count, "slang_terms": slang_count}
+        return {"segments_cached": seg_count}
 
     def close(self) -> None:
         self.conn.close()

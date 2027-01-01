@@ -18,7 +18,7 @@ class MockUserRepo:
 
     def __init__(self) -> None:
         self._known: set[str] = set()
-        self._settings: dict[str, str] = {"difficulty": "L2", "theme": "auto", "gist_mode": "subtle"}
+        self._settings: dict[str, str] = {"difficulty": "L2", "gist_mode": "subtle"}
         self._bookmarks: list[dict[str, Any]] = []
 
     def get_known_words(self, lang: str) -> set[str]:
@@ -53,10 +53,12 @@ class MockUserRepo:
         page_title="",
         source_url="",
         source="",
+        lemma="",
     ) -> int:
         self._bookmarks.append({
             "lang": lang,
             "term": term,
+            "lemma": lemma,
             "meaning": meaning,
             "note": note,
             "context": context,
@@ -96,7 +98,7 @@ class MockCacheRepo:
         self._segments[text_hash] = {"gist": gist, "words": words, "provider": provider}
 
     def stats(self) -> dict[str, int]:
-        return {"segments_cached": len(self._segments), "slang_terms": 0}
+        return {"segments_cached": len(self._segments)}
 
 
 class MockLLMRouter:

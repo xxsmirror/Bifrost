@@ -1,9 +1,9 @@
 # HANDOFF.md — Bifrost 项目交接与进度追踪
 
 ## 当前状态
-- **阶段**：**Slice 5 最终收尾改造已完成人工验收并封板**（行内微注释默认关闭 + 语料捕获原句升级 + corpus_v1 通用导出），已提交。
+- **阶段**：**审计报告集中修复与收口清理已完成（待人工验收后提交）**（数据契约、安全过滤、WS 鉴权、真实统计、导入事务与死代码清理）。
 - **运行环境**：Conda 环境 `bifrost`（Python 3.11，本机位于 `E:\PythonEnvironment\conda\envs\bifrost`），Windows（PowerShell）。
-- **仓库状态**：Slice 0–5 全部提交，工作区干净；`v0.1.0` 为前期封板标签，最终收尾以最新封板提交为准。
+- **仓库状态**：Slice 0–5 已提交；本轮集中修复改动位于工作区，待验收后再执行 `git commit`。
 
 ## Slice 0 验收记录（已通过）
 1. `pip install -e ".[dev]"` 成功，仅安装 fastapi/uvicorn/httpx/pyyaml + pytest/pytest-asyncio，无重型无关依赖。
@@ -85,8 +85,30 @@
    - 新增 `tests/test_corpus_capture.py`：覆盖旧库迁移、带原句收藏、纯存句收藏、导入导出完整性、corpus_v1 字段与指纹归一化确定性、`?since=` 增量过滤及非法时间戳 400。
    - 全量 `pytest -v`：**110 passed**；`node --check extension/content.js`、`node --check extension/popup.js` 通过。
 
+## 审计集中修复与收口清理（待验收）
+1. **数据契约与游标精度**：
+   - `user.db.bookmarks` 新增 `lemma TEXT NOT NULL DEFAULT ''`（旧库启动自动 `ALTER TABLE`），`add_bookmark` 持久化请求 `lemma`（`capture_type="sentence"` 固定空串）；`/api/corpus/export` 使用持久化真实 `lemma`（旧记录为空回退 `term.lower()`），fingerprint 归一化公式保持不变。
+   - `created_at` 与 `exported_at` 统一毫秒精度；`?since=` 游标解析为毫秒并使用严格 `>` 比较，消除同秒边界重复。
+2. **安全与过滤**：
+   - `/api/analyze/local`（含缓存命中合并）与 `/api/analyze/llm` 返回前统一按 `known_words`（`lemma`/`term` 小写）过滤已掌握词。
+   - `source_url` 前后端统一剥除 `?query`/`#fragment`，仅存 `scheme://host/path`；同步更新 `docs/rules/40-security.md` 与 `docs/spec.md`。
+   - `/ws/events` 握手校验 `Origin`：放行无 `Origin` 与 `chrome-extension://`/`edge-extension://`，拒绝普通 `http(s)` 网页来源；`events.py` 广播每订阅者 2s 发送超时并自动剔除慢/死连接。
+   - 非回环监听默认硬拦截（`config.py` + `main.py` lifespan/CLI `--host`），仅 `BIFROST_ALLOW_NON_LOOPBACK=1` 放行。
+3. **健壮性与统计**：
+   - 分析请求 Schema 统一 `AnalyzeItem`（`id`/`text` 非空必填）；LLM 结果按位置对齐、兼容字符串 `i` 与 0/1 起始偏移并校验 `g`/`w` 类型；启用 `batching.max_items_per_batch` 防呆限制。
+   - `/api/health` 返回进程期真实 `cache_hits`/`llm_calls` 计数器与 `bifrost.__version__`。
+   - `import_json` 前置字段类型校验（非法返回 400）、显式事务失败自动回滚、settings 值强制转字符串（布尔转小写 `"true"/"false"`）；`SettingsUpdate` 校验 `difficulty`/`gist_mode` 枚举。
+   - `extension/content.js` 引入 `generation` 代次计数，丢弃难度切换/重分析后的过期异步响应。
+4. **工程卫生**：
+   - 移除未调用的 `slang_cache` 表/方法、`theme` 设置项、`daily_exhausted_until` 死代码；`docs/rules/20-coding-standards.md` 日志路径统一为 `data/logs/bifrost.log`。
+   - `main.py` lifespan 关闭阶段显式关闭三库 SQLite 连接；`dict_repo.py` 只读 URI 路径 `urllib.parse.quote` 转义；`config.py` 修复字符串 `"false"` 布尔误判。
+   - `tests/conftest.py` 强制覆盖 `BIFROST_DATA_DIR` 实现测试环境绝对隔离。
+5. **测试**：
+   - 新增 `tests/test_hardening_fixes.py` 覆盖 lemma/游标导出、known_words 双路径过滤、非数字 id 与字符串 i 映射、WS Origin 鉴权与慢客户端超时、导入回滚/布尔设置转字符串、source_url 脱敏、非回环 host 拦截/放行、配置布尔解析、词典路径转义。
+   - 全量 `pytest -v`：**123 passed**；`node --check extension/content.js`、`popup.js`、`background.js` 全部通过。
+
 ## 下一步任务
-- Slice 5 最终收尾已验收并封板提交；后续新需求请另起切片规划，保持“确定性优先、AI 兜底”与测试离线隔离纪律。
+- 本轮审计修复待人工验收后执行原子 `git commit`；后续新需求请另起切片规划，保持“确定性优先、AI 兜底”与测试离线隔离纪律。
 
 ## 已知注意事项与防踩坑记录
 - Windows PowerShell 不支持 `&&` 连接多条命令，所有运行指令需分多行给出。

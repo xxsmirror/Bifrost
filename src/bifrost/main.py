@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from bifrost import __version__
 from bifrost.api.routes import RouterDeps, create_router
-from bifrost.config import get_config
+from bifrost.config import get_config, validate_server_host
 from bifrost.llm.router import LLMRouter
 from bifrost.storage.cache_repo import CacheRepo
 from bifrost.storage.dict_repo import DictRepo
@@ -85,9 +85,24 @@ def _remove_pid_file(pid_path: Path | None) -> None:
         pass
 
 
+def _cli_host_arg() -> str | None:
+    """从 uvicorn 启动参数中读取 --host（供回环监听硬性校验）。"""
+    argv = sys.argv
+    for i, arg in enumerate(argv):
+        if arg == "--host" and i + 1 < len(argv):
+            return argv[i + 1]
+        if arg.startswith("--host="):
+            return arg.split("=", 1)[1]
+    return None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     cfg = get_config()
+    validate_server_host(cfg.server.host)
+    cli_host = _cli_host_arg()
+    if cli_host:
+        validate_server_host(cli_host)
     _setup_logging(cfg.server.log_level)
     logger.info(
         "Bifrost 启动 v%s，监听 %s:%s，配置来源 %s",
@@ -113,11 +128,21 @@ async def lifespan(app: FastAPI):
             deps.llm_router._odin.model,
             deps.llm_router.mode,
         )
-    yield
-    # 关闭 LLM 客户端连接
-    await deps.llm_router.close()
-    _remove_pid_file(pid_path)
-    logger.info("Bifrost 关闭")
+    try:
+        yield
+    finally:
+        # 关闭 LLM 客户端连接
+        await deps.llm_router.close()
+        # 显式释放三库 SQLite 连接
+        for repo in (deps.user_repo, deps.cache_repo, deps.dict_repo):
+            if repo is None:
+                continue
+            try:
+                repo.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("关闭存储连接失败: %s", exc)
+        _remove_pid_file(pid_path)
+        logger.info("Bifrost 关闭")
 
 
 def create_app() -> FastAPI:
@@ -167,7 +192,7 @@ def create_app() -> FastAPI:
         odin=cfg.odin,
     )
     llm_router.set_odin_collab_enabled(
-        (user_repo.get_setting("odin_collab_enabled") or "false").lower() == "true"
+        str(user_repo.get_setting("odin_collab_enabled") or "false").strip().lower() == "true"
     )
 
     deps = RouterDeps(user_repo, cache_repo, dict_repo, llm_router)

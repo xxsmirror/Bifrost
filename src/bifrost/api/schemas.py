@@ -3,18 +3,24 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+
+class AnalyzeItem(BaseModel):
+    """单个分析段落：id 与 text 均必填且为非空字符串。"""
+    id: str = Field(min_length=1)
+    text: str = Field(min_length=1)
 
 
 class AnalyzeLocalRequest(BaseModel):
     lang: str = "en"
     difficulty: str = "L2"
-    items: list[dict[str, str]]  # [{"id": "p1", "text": "..."}]
+    items: list[AnalyzeItem]
 
 
 class AnalyzeLLMRequest(BaseModel):
     lang: str = "en"
-    items: list[dict[str, str]]  # [{"id": "p1", "text": "..."}]
+    items: list[AnalyzeItem]
 
 
 class KnownWordRequest(BaseModel):
@@ -39,7 +45,6 @@ class BookmarkRequest(BaseModel):
 
 
 class SettingsUpdate(BaseModel):
-    difficulty: str | None = None
-    theme: str | None = None
-    gist_mode: str | None = None
+    difficulty: Literal["L0", "L1", "L2", "L3"] | None = None
+    gist_mode: Literal["show", "subtle", "alt_hold", "hide"] | None = None
     odin_collab_enabled: bool | None = None

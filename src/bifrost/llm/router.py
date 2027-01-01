@@ -42,7 +42,6 @@ class ProviderState:
     # 运行时状态
     semaphore: asyncio.Semaphore = field(init=False)
     cooldown_until: float = 0.0
-    daily_exhausted_until: float = 0.0
     in_flight: int = 0
     _client: LLMClient | None = field(default=None, repr=False)
 
@@ -51,13 +50,10 @@ class ProviderState:
 
     @property
     def is_available(self) -> bool:
-        """通道是否可用（未冷却且未休眠）。"""
-        now = time.time()
-        if now < self.cooldown_until:
+        """通道是否可用（启用且未冷却）。"""
+        if not self.enabled:
             return False
-        if now < self.daily_exhausted_until:
-            return False
-        return self.enabled
+        return time.time() >= self.cooldown_until
 
     def mark_cooldown(self, seconds: float) -> None:
         """标记冷却。"""
@@ -66,13 +62,6 @@ class ProviderState:
     def mark_short_cooldown(self) -> None:
         """标记短冷却（超时或 5xx）。"""
         self.mark_cooldown(_SHORT_COOLDOWN_SEC)
-
-    def mark_daily_exhausted(self) -> None:
-        """标记日配额耗尽（休眠至次日重置）。"""
-        now = time.time()
-        # 休眠至次日 0 点
-        tomorrow = now + 86400 - (now % 86400)
-        self.daily_exhausted_until = tomorrow
 
 
 @dataclass

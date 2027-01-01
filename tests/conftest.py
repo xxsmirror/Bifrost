@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-# 在任何模块导入 bifrost.main 前隔离数据目录，严禁触碰真实 data/ 文件
+# 在任何模块导入 bifrost.main 前强制隔离数据目录，严禁外部环境变量指向真实 data/ 文件
 _CONFTEST_DATA_DIR = Path(tempfile.mkdtemp(prefix="bifrost-test-data-"))
-os.environ.setdefault("BIFROST_DATA_DIR", str(_CONFTEST_DATA_DIR))
+os.environ["BIFROST_DATA_DIR"] = str(_CONFTEST_DATA_DIR)
 atexit.register(shutil.rmtree, _CONFTEST_DATA_DIR, ignore_errors=True)
 
 from bifrost.storage.cache_repo import CacheRepo

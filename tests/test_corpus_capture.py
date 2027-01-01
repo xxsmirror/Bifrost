@@ -20,7 +20,7 @@ from bifrost.storage.user_repo import UserRepo
 
 class _StubCacheRepo:
     def stats(self) -> dict[str, int]:
-        return {"segments_cached": 0, "slang_terms": 0}
+        return {"segments_cached": 0}
 
     def get_segment(self, text_hash: str, lang: str) -> dict[str, Any] | None:
         return None
@@ -93,6 +93,7 @@ def test_legacy_db_migrates_bookmark_columns(tmp_path: Path) -> None:
             for row in repo.conn.execute("PRAGMA table_info(bookmarks)").fetchall()
         }
         expected = {
+            "lemma",
             "capture_type",
             "sentence",
             "context",
@@ -108,6 +109,7 @@ def test_legacy_db_migrates_bookmark_columns(tmp_path: Path) -> None:
         assert len(legacy) == 1
         row = legacy[0]
         assert row["term"] == "legacy"
+        assert row["lemma"] == ""
         assert row["capture_type"] == "word"
         assert row["sentence"] == ""
         assert row["context"] == "legacy ctx"
@@ -166,12 +168,13 @@ def test_word_bookmark_carries_sentence_and_context(api) -> None:
         "context",
         "gist_zh",
         "page_title",
-        "source_url",
         "note",
         "source",
         "source_host",
     ):
         assert row[key] == payload[key]
+    # source_url 入库前剥除 query / fragment
+    assert row["source_url"] == "https://news.ycombinator.com/item"
 
 
 def test_sentence_only_bookmark(api) -> None:
@@ -204,7 +207,7 @@ def test_sentence_only_bookmark(api) -> None:
     assert row["meaning"] == ""
     assert row["gist_zh"] == payload["gist_zh"]
     assert row["page_title"] == "HN Thread"
-    assert row["source_url"] == payload["source_url"]
+    assert row["source_url"] == "https://news.ycombinator.com/item"
     assert row["source"] == "sentence"
 
 
@@ -265,6 +268,7 @@ def test_user_export_import_full_integrity(tmp_path: Path) -> None:
     tracked_fields = (
         "lang",
         "term",
+        "lemma",
         "meaning",
         "capture_type",
         "sentence",
@@ -376,7 +380,7 @@ def test_corpus_export_v1_schema_and_fingerprint(api) -> None:
     assert word_item["hint"] == ""
     assert word_item["provenance"]["source"] == "dict"
     assert word_item["provenance"]["page_title"] == "HN"
-    assert word_item["provenance"]["source_url"] == "https://news.ycombinator.com/item?id=1"
+    assert word_item["provenance"]["source_url"] == "https://news.ycombinator.com/item"
 
     sentence_item = next(i for i in data["items"] if i["capture_type"] == "sentence")
     expected_sentence_fp = hashlib.sha256(
@@ -427,15 +431,15 @@ def test_corpus_export_since_incremental(api) -> None:
         "en", "newterm", "新义", context="new", capture_type="word",
         sentence="New sentence.",
     )
-    # 精确控制 created_at 以验证 since 增量边界
+    # 精确控制 created_at（毫秒）以验证 since 增量边界
     repo.conn.execute(
-        "UPDATE bookmarks SET created_at=100 WHERE term='oldterm'"
+        "UPDATE bookmarks SET created_at=100000 WHERE term='oldterm'"
     )
     repo.conn.execute(
-        "UPDATE bookmarks SET created_at=200 WHERE term='newterm'"
+        "UPDATE bookmarks SET created_at=200000 WHERE term='newterm'"
     )
-    repo.conn.execute("UPDATE known_words SET created_at=100 WHERE lemma='oldlemma'")
-    repo.conn.execute("UPDATE known_words SET created_at=200 WHERE lemma='newlemma'")
+    repo.conn.execute("UPDATE known_words SET created_at=100000 WHERE lemma='oldlemma'")
+    repo.conn.execute("UPDATE known_words SET created_at=200000 WHERE lemma='newlemma'")
     repo.conn.commit()
 
     resp = client.get(

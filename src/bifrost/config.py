@@ -17,6 +17,52 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "providers.yaml"
 EXAMPLE_CONFIG_PATH = PROJECT_ROOT / "config" / "providers.example.yaml"
 
+# 默认仅允许绑定回环地址；显式设置该环境变量为 1 才允许非回环监听
+ALLOW_NON_LOOPBACK_ENV = "BIFROST_ALLOW_NON_LOOPBACK"
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def is_loopback_host(host: str | None) -> bool:
+    """判断是否为回环地址（127.0.0.1 / localhost / ::1）。"""
+    value = (host or "").strip().lower()
+    if value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    return value in LOOPBACK_HOSTS
+
+
+def allow_non_loopback() -> bool:
+    """是否显式允许非回环监听（BIFROST_ALLOW_NON_LOOPBACK=1）。"""
+    return os.environ.get(ALLOW_NON_LOOPBACK_ENV, "").strip() == "1"
+
+
+def validate_server_host(host: str | None) -> str:
+    """校验监听地址：默认强制回环，非回环需显式开启环境变量。"""
+    value = (host or "").strip()
+    if not value:
+        raise ValueError("server.host 不能为空")
+    if not is_loopback_host(value) and not allow_non_loopback():
+        raise ValueError(
+            f"禁止绑定非回环地址 {value!r}：默认仅允许 127.0.0.1 / localhost / ::1；"
+            f"若确需局域网监听请设置环境变量 {ALLOW_NON_LOOPBACK_ENV}=1"
+        )
+    return value
+
+
+def _parse_bool(value: Any, default: bool = False) -> bool:
+    """健壮布尔解析：避免 YAML 字符串 "false" 被 bool() 误判为 True。"""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off", ""):
+        return False
+    return default
+
 
 @dataclass
 class ServerConfig:
@@ -65,7 +111,7 @@ def load_config() -> AppConfig:
 
     server_raw = raw.get("server", {}) or {}
     server = ServerConfig(
-        host=str(server_raw.get("host", "127.0.0.1")),
+        host=validate_server_host(str(server_raw.get("host", "127.0.0.1"))),
         port=int(server_raw.get("port", 18420)),
         log_level=str(server_raw.get("log_level", "INFO")),
     )
@@ -77,11 +123,13 @@ def load_config() -> AppConfig:
         item["max_tokens"] = int(max_tokens) if max_tokens is not None else 4096
         extra_body = item.get("extra_body")
         item["extra_body"] = dict(extra_body) if isinstance(extra_body, dict) else {}
+        if "enabled" in item:
+            item["enabled"] = _parse_bool(item.get("enabled"), default=False)
         providers.append(item)
 
     odin_raw = raw.get("odin") or raw.get("huginn") or {}
     odin = OdinConfig(
-        enabled=bool(odin_raw.get("enabled", False)),
+        enabled=_parse_bool(odin_raw.get("enabled", False), default=False),
         base_url=str(odin_raw.get("base_url", "") or "").strip(),
         api_key=str(odin_raw.get("api_key", "") or "").strip(),
         model=str(odin_raw.get("model", "bifrost-huginn") or "").strip() or "bifrost-huginn",
